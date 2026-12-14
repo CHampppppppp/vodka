@@ -2345,7 +2345,8 @@ mod host {
         // If a paired-but-asleep Bluetooth pad was listed at startup without
         // answering, keep `CONNECTED_NOW` synced to actually open pads so Xbox
         // controllers keep their stock rumble curve while no PS pad is awake.
-        let any_open = !lock().is_empty();
+        // One that SDL has open is awake too.
+        let any_open = !lock().is_empty() || super::super::sdl::has_ps_pad();
         if CONNECTED_NOW.swap(any_open, Ordering::AcqRel) != any_open {
             sync_active_hooks();
         }

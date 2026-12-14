@@ -131,6 +131,12 @@ pub(super) fn ps_pads_to_hid() -> bool {
 }
 
 static TAKES_PS_PADS: AtomicBool = AtomicBool::new(false);
+static HAS_PS_PAD: AtomicBool = AtomicBool::new(false);
+
+/// SDL has a PlayStation pad open now.
+pub(super) fn has_ps_pad() -> bool {
+    HAS_PS_PAD.load(Ordering::Acquire)
+}
 
 /// SDL runs and is to have the PlayStation pads: the HID reader opens none
 /// beside it. False while SDL lists a pad it could not open and has no
@@ -498,6 +504,7 @@ fn run(ready: SyncSender<Result<String, String>>, shared: &Shared) {
     thread.tick();
     if ready.send(Ok(what)).is_err() {
         TAKES_PS_PADS.store(false, Ordering::Release);
+        HAS_PS_PAD.store(false, Ordering::Release);
         thread.stop();
         return;
     }
@@ -518,6 +525,7 @@ impl Thread<'_> {
             .iter()
             .flatten()
             .any(|pad| pad.is_ps5 || is_playstation_name(&pad.name));
+        HAS_PS_PAD.store(has_ps_pad, Ordering::Release);
         TAKES_PS_PADS.store(
             !self.ps_pads_to_hid && (self.refused.is_empty() || has_ps_pad),
             Ordering::Release,
@@ -540,6 +548,9 @@ impl Thread<'_> {
                 continue;
             }
             tracing::info!(slot, "host pads: disconnected: {}", pad.name);
+            if pad.haptics_suppressed {
+                super::haptics::set_rumble(Motors::default());
+            }
             // SAFETY: an open gamepad, closed once.
             unsafe { (self.api.close_gamepad)(pad.gamepad) };
             self.pads[slot] = None;
