@@ -31,12 +31,12 @@ mod menu;
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32, Ordering};
 
 use larp_game::hooks::SettingsManager;
 use larp_game::settings::{BLOCK_SIZE, Kind, SETTINGS, ScreenEffect, Setting, Target, When, size, size_of};
 
-pub(crate) use menu::{BACK_PADS, BackPads, NEURAL_RENDERING, PAD_BACK, SCRIPT_BACK, input_with_pad_ids};
+pub(crate) use menu::{BACK_PADS, BackPads, PAD_BACK, SCRIPT_BACK, input_with_pad_ids};
 pub use menu::{
     BACK, CONFIRM, DOWN, FIRST_PERSON, LEFT, NEXT_PAGE, PREV_PAGE, RIGHT, TOGGLE, UP, input,
     input_with_keys,
@@ -140,9 +140,9 @@ static STATE: Mutex<Option<State>> = Mutex::new(None);
 /// hook reads while none does.
 static QUEUED: AtomicBool = AtomicBool::new(false);
 
-static NEURAL_RENDERING_KEY: AtomicU8 = AtomicU8::new(0);
+static NEURAL_RENDERING_KEY: AtomicU16 = AtomicU16::new(0);
 
-pub(crate) fn neural_rendering_key() -> Option<u8> {
+pub(crate) fn neural_rendering_key() -> Option<u16> {
     let vk = NEURAL_RENDERING_KEY.load(Ordering::Relaxed);
     (vk != 0).then_some(vk)
 }
@@ -191,6 +191,9 @@ fn parse(s: &Setting, value: &str) -> Option<Pick> {
         .position(|c| c.text.eq_ignore_ascii_case(value))
     {
         return Some(Some(i));
+    }
+    if s.target == Target::NeuralRenderingKey {
+        return None;
     }
     let n = value.parse::<f64>().ok()?;
     s.choices
@@ -349,7 +352,7 @@ fn ours(target: Target, value: Option<f64>) {
         Target::RayReconstruction => larp_gpu::rr::ask(value.map(|v| v != 0.0)),
         Target::NeuralRendering => larp_gpu::dlss::nr::ask(value.map(|v| v != 0.0)),
         Target::NeuralRenderingScale => larp_gpu::dlss::nr::ask_scale(value),
-        Target::NeuralRenderingKey => NEURAL_RENDERING_KEY.store(value.unwrap_or(0.0) as u8, Ordering::Relaxed),
+        Target::NeuralRenderingKey => NEURAL_RENDERING_KEY.store(value.unwrap_or(0.0) as u16, Ordering::Relaxed),
         Target::FrameGenerator => larp_gpu::dlssfg::ask_generator(value.map(|v| v as u32)),
         Target::TextureDetail => larp_gpu::cardmem::ask_texture_drop(value.unwrap_or(0.0) as u32),
         Target::FirstPerson => crate::firstperson::set(value == Some(1.0)),

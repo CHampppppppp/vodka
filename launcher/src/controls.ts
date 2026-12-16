@@ -649,13 +649,6 @@ export const segmentedTitleControls: Record<string, SegmentedOption[]> = {
     { value: '50%', label: '50%' },
     { value: '25%', label: '25%' },
   ],
-  neural_rendering_key: [
-    { value: 'default', label: 'Off' },
-    { value: 'F1', label: 'F1' },
-    { value: 'F2', label: 'F2' },
-    { value: 'F3', label: 'F3' },
-    { value: 'F12', label: 'F12' },
-  ],
   upscaler_sharpener: [
     { value: 'default', label: 'RCAS', matches: ['default', 'rcas'] },
     { value: 'cas', label: 'CAS' },

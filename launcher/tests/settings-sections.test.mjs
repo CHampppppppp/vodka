@@ -5,10 +5,10 @@ import test from 'node:test'
 import { runInNewContext } from 'node:vm'
 import ts from 'typescript'
 import { launcherScript, statements } from './launcher-source.mjs'
-import { launchFields, pathFields, percentageKeys, percentageSlider } from '../src/controls.ts'
+import { keybindGroups, launchFields, pathFields, percentageKeys, percentageSlider } from '../src/controls.ts'
 import { LAUNCHER_LANGUAGES, setLanguage, t } from '../src/i18n.ts'
 import {
-  actionContexts, bindingChanged, bindingConflicts, bindingDefaults, defaultKeys, resetBinding,
+  actionContexts, bindingChanged, bindingConflicts, bindingDefaults, defaultKeys, resetBinding, shortcutOwner, shortcutToken,
 } from '../src/pages/settings/bindings.ts'
 
 registerHooks({
@@ -159,6 +159,51 @@ test('#278 Horn, driving, aircraft, crouch and dive respect seat-specific overri
   assert.ok(!conflicts.has('Headlights'))
   assert.deepEqual(conflicts.get('AircraftGear'), [{ index: 0, others: ['AircraftPitchBack'] }])
   assert.deepEqual(bindingConflicts({ Horn: ['0x48'], Headlights: ['H'] }, singles).get('Horn'), [{ index: 0, others: ['Headlights'] }])
+})
+
+test('Neural Rendering protects primary keys across contexts, modifiers and hexadecimal aliases', () => {
+  assert.equal(shortcutOwner(defaultKeys, 'Ctrl+K'), 'LookDown')
+  assert.equal(shortcutOwner(defaultKeys, 'Alt+W'), 'MoveUp')
+  assert.equal(shortcutOwner(defaultKeys, 'Shift+O'), 'RT')
+  assert.equal(shortcutOwner(defaultKeys, 'Ctrl+Num7'), undefined)
+  assert.equal(shortcutOwner(defaultKeys, 'Ctrl+Shift+P'), undefined)
+  const custom = { Horn: ['N', '0x50', '0x71', '0xBC', '0x67'] }
+  for (const key of ['P', 'Ctrl+F2', 'Shift+Comma', 'Num7']) assert.equal(shortcutOwner(custom, key), 'Horn')
+  assert.equal(shortcutToken('0x24'), 'Home')
+  assert.equal(shortcutToken('0xDE'), 'Quote')
+})
+
+test('recording a shortcut never saves a conflict or overwrites an existing control', () => {
+  const names = ['captureNeuralShortcut', 'shortcutConflict', 'commitCapturedKey', 'domKeyToToken', 'formatKeyLabel']
+  const handlers = statements.filter(n => ts.isFunctionDeclaration(n) && names.includes(n.name?.text))
+  const key = 'neural_rendering_key'
+  const saved = [], notices = []
+  const fixture = {
+    definitions: new Map([[key, { choices: ['Ctrl+Shift+F2', 'W', 'Ctrl+K'] }]]),
+    bindingsState: { keys: defaultKeys }, values: { [key]: 'F3' }, shortcutOwner, shortcutToken, keybindGroups,
+    el() {}, drawSettingsTabContent() {}, t: (s, ...args) => s.replace(/\{(\d)\}/g, (_, i) => args[i]),
+    setNotice(text) { notices.push(text) }, saveTitleSetting(k, v) { saved.push([k, v]) },
+  }
+  runInNewContext(launcherScript(handlers.map(n => n.getText().replace('export ', '')).join('\n')), fixture)
+  for (const code of ['F5', 'F6', 'F7', 'F8', 'F9', 'F10', 'F11', 'KeyW', 'KeyK', 'Tab', 'F4']) {
+    fixture.capturingBind = { action: key, index: null }
+    fixture.captureNeuralShortcut({ code, key: code, ctrlKey: code === 'KeyK', altKey: code === 'F4' })
+    assert.match(fixture.hotkeyError, /Choose another key/)
+    assert.equal(fixture.capturingBind, null)
+    assert.equal(fixture.values[key], 'F3')
+    assert.equal(saved.length, 0)
+  }
+  fixture.capturingBind = { action: key, index: null }
+  fixture.captureNeuralShortcut({ code: 'ControlLeft', key: 'Control' })
+  fixture.captureNeuralShortcut({ code: 'F2', key: 'F2', repeat: true })
+  assert.ok(fixture.capturingBind)
+  fixture.captureNeuralShortcut({ code: 'F2', key: 'F2', ctrlKey: true, shiftKey: true })
+  fixture.captureNeuralShortcut({ code: 'Delete', key: 'Delete' })
+  assert.deepEqual(saved, [[key, 'Ctrl+Shift+F2'], [key, 'default']])
+  fixture.capturingBind = { action: 'MoveUp', index: 0 }
+  fixture.commitCapturedKey('0x72')
+  assert.match(notices[0], /Neural Rendering hotkey/)
+  assert.deepEqual(fixture.bindingsState.keys.MoveUp, ['W'])
 })
 
 test('Clear removes one colliding slot and saves once, preserving unrelated keys and actions', () => {

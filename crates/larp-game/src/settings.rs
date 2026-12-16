@@ -343,6 +343,9 @@ const _: () = {
     }
 };
 
+#[path = "hotkey.rs"]
+pub mod hotkey;
+
 const fn c(text: &'static str, value: f64) -> Choice {
     Choice { text, value }
 }
@@ -649,8 +652,7 @@ pub const SETTINGS: &[Setting] = &[
         label: "Neural Rendering hotkey",
         about: "Press once to switch DLSS 5 Neural Rendering on or off during play. Choose a key not used by other controls or overlays.",
         target: Target::NeuralRenderingKey,
-        // Leave Alt+F4 and VODKA's F5 through F11 shortcuts alone.
-        choices: &[c("F1", 112.0), c("F2", 113.0), c("F3", 114.0), c("F12", 123.0)],
+        choices: hotkey::CHOICES,
         when: When::Now,
         env: None,
     },

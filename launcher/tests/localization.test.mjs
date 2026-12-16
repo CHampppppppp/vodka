@@ -393,6 +393,9 @@ test('Neural Rendering hotkey help is localized and function key names are prese
     await setLanguage(code, null)
     assert.notEqual(t(label), label, code)
     assert.notEqual(t(help), help, code)
+    for (const message of ['Press a shortcut…', '{0} is used by {1}. Choose another key.', '{0} is reserved or unsupported. Choose another key.']) {
+      assert.notEqual(t(message), message, code)
+    }
     for (const key of ['F1', 'F2', 'F3', 'F12']) assert.equal(t(key), key, code)
   }
 })

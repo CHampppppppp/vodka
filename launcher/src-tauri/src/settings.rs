@@ -12,6 +12,12 @@ use serde::Serialize;
 mod title;
 pub use title::{Page, SETTINGS};
 
+pub const HOTKEY: &str = "neural_rendering_key";
+
+pub fn hotkey_vk(text: &str) -> Option<u8> {
+    title::hotkey::CHOICES.iter().find(|choice| choice.text == text).map(|choice| choice.value as u16 as u8)
+}
+
 pub type Values = BTreeMap<String, String>;
 pub const DEFAULT: &str = "default";
 
@@ -62,6 +68,9 @@ fn parse_value(def: &title::Setting, value: &str) -> Option<&'static str> {
         .iter()
         .find(|choice| choice.text.eq_ignore_ascii_case(value))
         .or_else(|| {
+            if def.target == title::Target::NeuralRenderingKey {
+                return None;
+            }
             let number = value.parse::<f64>().ok()?;
             def.choices
                 .iter()
@@ -382,7 +391,9 @@ mod tests {
         let key = "neural_rendering_key";
         let def = definitions().into_iter().find(|d| d.key == key).unwrap();
         assert_eq!(def.default_detail, Some("off"));
-        assert_eq!(def.choices, ["F1", "F2", "F3", "F12"]);
+        for key in ["F1", "F2", "F3", "F12", "P", "Ctrl+Alt+Shift+Num4", "Alt+F2"] {
+            assert!(def.choices.contains(&key));
+        }
         let text = "[picture]\nneural_rendering = on\nneural_rendering_scale = 75%\n";
         let change = |value: &str| Values::from([(key.into(), value.into())]);
         for value in def.choices {
@@ -392,7 +403,7 @@ mod tests {
         }
         assert_eq!(parse("neural_rendering_key = f2")[key], "F2");
         assert!(parse("neural_rendering_key = off").is_empty());
-        for invalid in ["F4", "F6", "F7", "F10", "F11", "W"] {
+        for invalid in ["Alt+F4", "Ctrl+F6", "F7", "F10", "F11", "Ctrl", "Shift+Shift+P", "113"] {
             assert!(rewrite(text, &change(invalid)).is_err());
         }
     }

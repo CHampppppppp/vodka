@@ -316,10 +316,8 @@ test('Neural Rendering is opt-in on eligible native RTX GPUs with an upscaler an
 test('choosing and clearing the DLSS 5 hotkey preserves the effect and its scale', () => {
   const key = 'neural_rendering_key'
   const app = launcher(nvidia, { neural_rendering: 'off', neural_rendering_scale: '75%' })
-  const choices = segmentedTitleControls[key]
-  assert.deepEqual(choices.map(o => o.value), ['default', 'F1', 'F2', 'F3', 'F12'])
-  assert.equal(choices[0].label, 'Off')
-  for (const value of ['F2', 'default']) {
+  assert.equal(segmentedTitleControls[key], undefined)
+  for (const value of ['F2', 'Ctrl+Shift+P', 'default']) {
     app.saveTitleSetting(key, value)
     assert.deepEqual(app.batch, { [key]: value })
     assert.equal(app.settingValue(key), value)

@@ -385,7 +385,11 @@ fn perf_key(mut keys: Vec<KeyState>) -> Vec<KeyState> {
     const F9: u8 = 0x78;
     static HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     let held = keys.iter().any(|k| k.virtual_key == F9);
-    if HELD.swap(held, Ordering::Relaxed) != held && held {
+    let pressed = HELD.swap(held, Ordering::Relaxed) != held && held;
+    if mnk::capturing_rebind() {
+        return keys;
+    }
+    if pressed {
         larp_gpu::overlay::perf::toggle();
     }
     keys.retain(|k| k.virtual_key != F9);
@@ -447,11 +451,16 @@ fn neural_rendering_hotkey_takes_only_the_bound_key_once_per_press() {
     // The game input loop, settings and renderer share process-wide state.
     const CHILD: &str = "LARP_TEST_NEURAL_RENDERING_KEY";
     if std::env::var_os(CHILD).is_none() {
+        let bindings = std::env::temp_dir().join(format!("larp-nr-bindings-{}.ini", std::process::id()));
+        std::fs::write(&bindings, "MoveUp = W, 0x50\n").unwrap();
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", std::thread::current().name().unwrap(), "--nocapture"])
             .env(CHILD, "1")
+            .env("LARP_MNK", "1")
+            .env("LARP_MNK_BINDINGS", &bindings)
             .output()
             .unwrap();
+        std::fs::remove_file(bindings).unwrap();
         let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(
             output.status.success() && stdout.contains("1 passed;"),
@@ -489,6 +498,23 @@ fn neural_rendering_hotkey_takes_only_the_bound_key_once_per_press() {
     assert!(poll(&[0x71]).is_empty());
     assert!(!nr::asked());
     assert!(std::fs::read_to_string(&path).unwrap().contains("neural_rendering = off"));
+    poll(&[]);
+    configure("neural_rendering_key = Ctrl+P");
+    assert_eq!(poll(&[0xA2, b'P']), [0xA2, b'P'], "alternate binding wins");
+    assert!(!nr::asked());
+    poll(&[]);
+    configure("neural_rendering_key = ctrl+shift+f2");
+    assert_eq!(poll(&[0xA3, 0x71]), [0xA3, 0x71]);
+    assert_eq!(poll(&[0xA3, 0xA0, 0x71]), [0xA3, 0xA0, 0x71]);
+    assert!(!nr::asked(), "adding modifiers to a held key is not a new press");
+    poll(&[]);
+    assert_eq!(poll(&[0xA2, 0xA1, 0x71]), [0xA2, 0xA1]);
+    assert!(nr::asked());
+    assert!(poll(&[0x71]).is_empty());
+    assert_eq!(poll(&[0xA2, 0xA1, 0x71]), [0xA2, 0xA1]);
+    assert!(nr::asked(), "changing modifiers cannot retrigger or leak a held shortcut");
+    assert!(mnk::set_binding("MoveUp", Some(0x71)).unwrap_err().contains("Neural Rendering"));
+    assert!(mnk::key_owner(0x71).is_none());
     configure("neural_rendering_key = default");
     assert_eq!(poll(&[0x71]), [0x71]);
     std::fs::remove_file(path).unwrap();
@@ -747,18 +773,13 @@ fn menu_input(
     back: crate::settings::BackPads,
     chord: bool,
 ) -> (PadState, Vec<KeyState>) {
-    let mut held = menu_held(&pad, &keys, back.held, chord);
+    let held = menu_held(&pad, &keys, back.held, chord);
     let anything = !keys.is_empty() || pad.pressed();
     let raw_vks: Vec<u8> = keys.iter().map(|k| k.virtual_key).collect();
-    // Keep the original keys for F10's binding capture. Consume only the
-    // selected shortcut for gameplay, including every poll while held.
-    if let Some(vk) = crate::settings::neural_rendering_key()
-        && raw_vks.contains(&vk)
-    {
-        held |= crate::settings::NEURAL_RENDERING;
+    let (taken, closing, consumed) = crate::settings::input_with_pad_ids(held, anything, &raw_vks, back.ids);
+    if let Some(vk) = consumed {
         keys.retain(|key| key.virtual_key != vk);
     }
-    let (taken, closing) = crate::settings::input_with_pad_ids(held, anything, &raw_vks, back.ids);
     filter_menu_input(&mut pad, &mut keys, back.held, closing);
     if chord && closing & crate::settings::TOGGLE != 0 {
         pad.buttons &= !(VIEW | MENU);
