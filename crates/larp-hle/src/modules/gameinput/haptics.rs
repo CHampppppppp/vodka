@@ -725,18 +725,31 @@ fn gain_from_env() -> f32 {
     gain_from_text(std::env::var("LARP_HAPTICS_GAIN_DB").ok().as_deref())
 }
 
-/// Linear gain for the pad's speaker channels. Default unity: the submix
-/// already peaks near -5 dBFS, so the actuator default (+20 dB) would clip the
-/// loudest events on the speaker.
-fn speaker_gain_from_env() -> f32 {
-    let db = std::env::var("LARP_DS_SPEAKER_GAIN_DB")
-        .ok()
+/// The pad speaker's gain range in dB: the launcher's row and the live setter
+/// ([`set_speaker_gain_db`]). Louder than +6 dB clips the speaker's loudest
+/// sounds.
+const SPEAKER_GAIN_DB_RANGE: std::ops::RangeInclusive<f32> = -24.0..=6.0;
+
+/// Linear gain for the pad's speaker channels from `LARP_DS_SPEAKER_GAIN_DB`'s
+/// text. Default unity: the submix already peaks near -5 dBFS, so the actuator
+/// default (+20 dB) would clip the loudest events on the speaker. Clamped to
+/// [`SPEAKER_GAIN_DB_RANGE`], with a warning, as the environment can go past
+/// the launcher's range.
+fn speaker_gain_from_text(text: Option<&str>) -> f32 {
+    let db = text
         .and_then(|v| v.trim().parse::<f32>().ok())
-        .filter(|db| db.is_finite())
-        .unwrap_or(0.0);
-    // VODKA: clamped like the live setter ([`set_speaker_gain_db`]), as the
-    // actuator gain's start value is.
-    10f32.powf(db.clamp(-24.0, 24.0) / 20.0)
+        .filter(|db| db.is_finite());
+    if let Some(db) = db.filter(|db| !SPEAKER_GAIN_DB_RANGE.contains(db)) {
+        tracing::warn!(db, "LARP_DS_SPEAKER_GAIN_DB is outside -24..+6 dB; clamped");
+    }
+    let db = db
+        .unwrap_or(0.0)
+        .clamp(*SPEAKER_GAIN_DB_RANGE.start(), *SPEAKER_GAIN_DB_RANGE.end());
+    10f32.powf(db / 20.0)
+}
+
+fn speaker_gain_from_env() -> f32 {
+    speaker_gain_from_text(std::env::var("LARP_DS_SPEAKER_GAIN_DB").ok().as_deref())
 }
 
 /// The `PadHaptics` group, once the title has made it.
@@ -1349,15 +1362,15 @@ pub(super) fn set_speaker(mode: &str) {
     refresh_route_six();
 }
 
-/// Updates the pad speaker's gain live in dB (clamped to `-24..=24` dB):
+/// Updates the pad speaker's gain live in dB (clamped to [`SPEAKER_GAIN_DB_RANGE`]):
 /// every sound it plays (phone, police radio, ...).
 #[allow(dead_code)] // live F10 setting in LarpCity; VODKA sets it at start
 pub(super) fn set_speaker_gain_db(db: f32) {
     if !db.is_finite() {
         return;
     }
-    let linear = 10f32.powf(db.clamp(-24.0, 24.0) / 20.0);
-    SPK_GAIN.store(linear.to_bits(), Ordering::Relaxed);
+    let db = db.clamp(*SPEAKER_GAIN_DB_RANGE.start(), *SPEAKER_GAIN_DB_RANGE.end());
+    SPK_GAIN.store(10f32.powf(db / 20.0).to_bits(), Ordering::Relaxed);
 }
 
 /// Whether the PadHaptics mixer hook is installed (so live toggling is available).
@@ -1664,6 +1677,17 @@ unsafe fn alloc_near(base: usize) -> *mut u8 {
     std::ptr::null_mut()
 }
 
+/// Gives back a page from [`alloc_near`] that nothing uses.
+///
+/// # Safety
+/// `page` is such a page and nothing points at it.
+#[cfg(windows)]
+unsafe fn free_page(page: *mut u8) {
+    use windows_sys::Win32::System::Memory::{MEM_RELEASE, VirtualFree};
+    // SAFETY: per the contract.
+    unsafe { VirtualFree(page.cast(), 0, MEM_RELEASE) };
+}
+
 /// Writes `bytes` over the image's (code or read-only data) at `at`.
 ///
 /// # Safety
@@ -1783,6 +1807,13 @@ unsafe fn hook_pad_speaker(base: usize, size: usize) -> bool {
         return false;
     }
     let page = page as usize;
+    // Nothing points at the page until the image is written: give it back
+    // when a jump can't reach.
+    let give_up = || {
+        // SAFETY: our page from `alloc_near`, unused.
+        unsafe { free_page(page as *mut u8) };
+        false
+    };
     // Two absolute jumps (`jmp [rip+0]; dq target`), 16 bytes apart; then
     // the rewrite's stub (`mov edi, [rip+disp]; jmp [rip+0]; dq next`) and
     // the u32 it loads; then the radio stub's u32 and the stub.
@@ -1808,16 +1839,16 @@ unsafe fn hook_pad_speaker(base: usize, size: usize) -> bool {
         rel(base + ROUTE_REWRITE + 5, rewrite_stub),
         rel(rewrite_stub + 6, slot),
     ) else {
-        return false;
+        return give_up();
     };
     let Some(update_rel) = rel(base + RADIO_UPDATE + 5, update_stub) else {
-        return false;
+        return give_up();
     };
     let (Some(radio), Some(radio_rel)) = (
         radio_stub(radio_at, radio_flag, base + RADIO_GROUP_STORE_NEXT),
         rel(base + RADIO_GROUP_STORE + 5, radio_at),
     ) else {
-        return false;
+        return give_up();
     };
     // SAFETY: our page, sized for both jumps.
     unsafe {
@@ -2769,6 +2800,17 @@ mod tests {
     }
 
     #[test]
+    fn speaker_gain_from_the_environment_is_clamped_like_the_live_setter() {
+        let db = |text: Option<&str>| 20.0 * speaker_gain_from_text(text).log10();
+        assert!(db(None).abs() < 1e-4, "unset: 0 dB");
+        assert!(db(Some("garbage")).abs() < 1e-4, "not a number: 0 dB");
+        assert!(db(Some("inf")).abs() < 1e-4, "not finite: 0 dB");
+        assert!((db(Some(" -6 ")) + 6.0).abs() < 1e-3);
+        assert!((db(Some("+24")) - 6.0).abs() < 1e-3, "clamped to +6 dB");
+        assert!((db(Some("-60")) + 24.0).abs() < 1e-3, "clamped to -24 dB");
+    }
+
+    #[test]
     fn live_speaker_gain_is_linear_and_clamped() {
         let _one = ROUTE_STATE.lock().unwrap_or_else(|e| e.into_inner());
         let gain = || f32::from_bits(SPK_GAIN.load(Ordering::Relaxed));
@@ -2777,7 +2819,7 @@ mod tests {
         set_speaker_gain_db(f32::NAN);
         assert!((gain() - 0.501).abs() < 0.001, "ignored");
         set_speaker_gain_db(100.0);
-        assert!((gain() - 15.85).abs() < 0.01, "clamped to +24 dB");
+        assert!((gain() - 1.995).abs() < 0.001, "clamped to +6 dB");
         set_speaker_gain_db(0.0);
         assert_eq!(gain(), 1.0);
     }
