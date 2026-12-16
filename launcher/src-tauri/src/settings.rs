@@ -378,6 +378,26 @@ mod tests {
     }
 
     #[test]
+    fn neural_rendering_key_is_optional_and_preserves_the_effect() {
+        let key = "neural_rendering_key";
+        let def = definitions().into_iter().find(|d| d.key == key).unwrap();
+        assert_eq!(def.default_detail, Some("off"));
+        assert_eq!(def.choices, ["F1", "F2", "F3", "F12"]);
+        let text = "[picture]\nneural_rendering = on\nneural_rendering_scale = 75%\n";
+        let change = |value: &str| Values::from([(key.into(), value.into())]);
+        for value in def.choices {
+            let saved = rewrite(text, &change(value)).unwrap();
+            assert_eq!(parse(&saved)[key], value);
+            assert_eq!(parse(&rewrite(&saved, &change(DEFAULT)).unwrap()), parse(text));
+        }
+        assert_eq!(parse("neural_rendering_key = f2")[key], "F2");
+        assert!(parse("neural_rendering_key = off").is_empty());
+        for invalid in ["F4", "F6", "F7", "F10", "F11", "W"] {
+            assert!(rewrite(text, &change(invalid)).is_err());
+        }
+    }
+
+    #[test]
     fn frame_warp_and_neural_scale_round_trip_in_picture_settings() {
         let warp = "frame_warp";
         let scale = "neural_rendering_scale";

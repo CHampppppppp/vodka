@@ -838,6 +838,8 @@ export default {
   "Native action": "أمر أصلي",
   "Native mods": "تعديلات DLL وASI",
   "Neural Rendering (DLSS 5)": "العرض العصبي (DLSS 5)",
+  "Neural Rendering hotkey": "اختصار العرض العصبي",
+  "Press once to switch DLSS 5 Neural Rendering on or off during play. Choose a key not used by other controls or overlays.": "اضغط مرة واحدة لتشغيل العرض العصبي DLSS 5 أو إيقافه أثناء اللعب. اختر مفتاحًا لا تستخدمه عناصر التحكم أو التراكبات الأخرى.",
   "Neural Rendering resolution": "دقة العرض العصبي",
   "Newly translated": "تم تحويلها حديثًا",
   "No": "لا",

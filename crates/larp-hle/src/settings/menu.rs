@@ -34,6 +34,7 @@ pub const FIRST_PERSON: u32 = 0x200;
 pub(crate) const PAD_BACK: u32 = 0x400;
 pub(crate) const BACK_PADS: usize = 5;
 pub(crate) const SCRIPT_BACK: u32 = PAD_BACK << BACK_PADS;
+pub(crate) const NEURAL_RENDERING: u32 = SCRIPT_BACK << 1;
 const BACK_SOURCES: u32 = BACK | SCRIPT_BACK | (((1 << BACK_PADS) - 1) * PAD_BACK);
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -338,6 +339,19 @@ fn poll(s: &mut State, held: u32, anything: bool, raw_vks: &[u8]) -> bool {
         return true;
     }
 
+    // Share the menu's rising edge, persistence and live application. While
+    // editing, leave the pending choice and captured keys to F10.
+    if pressed & NEURAL_RENDERING != 0
+        && s.menu.edit.is_none()
+        && let Some(o) = s.opts.iter().position(|o| o.def.target == Target::NeuralRendering)
+    {
+        let enabled = s.opts[o].written() == Some(1.0);
+        change(s, o, Some(usize::from(!enabled)));
+        if s.menu.open {
+            show(s);
+        }
+    }
+    pressed &= !NEURAL_RENDERING;
     if pressed & FIRST_PERSON != 0
         && let Some(o) = s.opts.iter().position(|o| o.def.target == Target::FirstPerson)
     {
@@ -1780,7 +1794,8 @@ mod tests {
         let find = |target| s.opts.iter().position(|o| o.def.target == target).unwrap();
         let on = find(Target::NeuralRendering);
         let scale = find(Target::NeuralRenderingScale);
-        for index in [on, scale] {
+        let key = find(Target::NeuralRenderingKey);
+        for index in [on, scale, key] {
             let opt = &s.opts[index];
             assert!(on_page(&s, PICTURE_PAGE).contains(&index));
             assert!(wrap(opt.def.about, (COLUMNS - 2) as usize).len() <= ABOUT_ROWS);
@@ -1790,6 +1805,17 @@ mod tests {
         }
         assert!(!nr::asked());
         assert_eq!(nr::scale(), 0.75);
+        assert_eq!(crate::settings::neural_rendering_key(), None);
+        change(&mut s, key, Some(1));
+        assert_eq!(crate::settings::neural_rendering_key(), Some(0x71));
+        assert!(!nr::asked());
+        s.menu.edit = Some(0);
+        assert!(poll(&mut s, NEURAL_RENDERING, true, &[0x71]));
+        assert!(!nr::asked());
+        s.menu.edit = None;
+        assert!(poll(&mut s, NEURAL_RENDERING, true, &[0x71]));
+        assert!(!nr::asked(), "holding through edit must not trigger the shortcut");
+        poll(&mut s, 0, false, &[]);
         change(&mut s, on, Some(1));
         change(&mut s, scale, Some(2));
         assert!(nr::asked());
@@ -1800,6 +1826,12 @@ mod tests {
         let reread = options(&s.path, &file::File::parse(&saved));
         assert_eq!(reread[on].written(), Some(1.0));
         assert_eq!(reread[scale].written(), Some(0.5));
+        assert_eq!(reread[key].written(), Some(113.0));
+        poll(&mut s, NEURAL_RENDERING, true, &[0x71]);
+        assert!(!nr::asked());
+        assert_eq!(nr::scale(), 0.5);
+        change(&mut s, key, None);
+        assert_eq!(crate::settings::neural_rendering_key(), None);
         change(&mut s, on, None);
         change(&mut s, scale, None);
         assert!(!nr::asked());

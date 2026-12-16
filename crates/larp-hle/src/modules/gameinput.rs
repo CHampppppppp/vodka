@@ -441,6 +441,60 @@ fn the_alert_key_is_the_one_the_alerts_name_and_no_other_hotkey() {
 }
 
 #[test]
+fn neural_rendering_hotkey_takes_only_the_bound_key_once_per_press() {
+    use larp_gpu::dlss::nr;
+
+    // The game input loop, settings and renderer share process-wide state.
+    const CHILD: &str = "LARP_TEST_NEURAL_RENDERING_KEY";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", std::thread::current().name().unwrap(), "--nocapture"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed;"),
+            "{stdout}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+    let path = std::env::temp_dir().join(format!("larp-nr-key-{}.ini", std::process::id()));
+    let configure = |line: &str| {
+        let text = format!("[picture]\nneural_rendering_scale = 75%\n; keep\n{line}\n");
+        std::fs::write(&path, text).unwrap();
+        crate::settings::load(path.clone());
+    };
+    let poll = |keys: &[u8]| {
+        let keys = keys.iter().map(|&virtual_key| KeyState { virtual_key, ..Default::default() }).collect();
+        let (_, left) = hotkeys_and_menu(PadState::default(), keys, Default::default(), false);
+        left.into_iter().map(|k| k.virtual_key).collect::<Vec<_>>()
+    };
+    for line in ["", "neural_rendering_key = off", "neural_rendering_key = F6", "neural_rendering_key = F7"] {
+        configure(line);
+        assert_eq!(poll(&[0x71, 0x75]), [0x71, 0x75]);
+        assert!(!nr::asked());
+        poll(&[]);
+    }
+    configure("neural_rendering_key = f2");
+    for _ in 0..3 {
+        assert_eq!(poll(&[0x70, 0x71, 0x75, b'W']), [0x70, 0x75, b'W']);
+        assert!(nr::asked());
+    }
+    let saved = std::fs::read_to_string(&path).unwrap();
+    assert!(saved.contains("neural_rendering = on") && saved.contains("; keep"));
+    assert!(saved.contains("neural_rendering_scale = 75%"));
+    poll(&[]);
+    assert!(poll(&[0x71]).is_empty());
+    assert!(!nr::asked());
+    assert!(std::fs::read_to_string(&path).unwrap().contains("neural_rendering = off"));
+    configure("neural_rendering_key = default");
+    assert_eq!(poll(&[0x71]), [0x71]);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
 fn alert_key_waits_for_the_settings_menu() {
     use larp_gpu::overlay::advisor;
 
@@ -693,9 +747,17 @@ fn menu_input(
     back: crate::settings::BackPads,
     chord: bool,
 ) -> (PadState, Vec<KeyState>) {
-    let held = menu_held(&pad, &keys, back.held, chord);
+    let mut held = menu_held(&pad, &keys, back.held, chord);
     let anything = !keys.is_empty() || pad.pressed();
     let raw_vks: Vec<u8> = keys.iter().map(|k| k.virtual_key).collect();
+    // Keep the original keys for F10's binding capture. Consume only the
+    // selected shortcut for gameplay, including every poll while held.
+    if let Some(vk) = crate::settings::neural_rendering_key()
+        && raw_vks.contains(&vk)
+    {
+        held |= crate::settings::NEURAL_RENDERING;
+        keys.retain(|key| key.virtual_key != vk);
+    }
     let (taken, closing) = crate::settings::input_with_pad_ids(held, anything, &raw_vks, back.ids);
     filter_menu_input(&mut pad, &mut keys, back.held, closing);
     if chord && closing & crate::settings::TOGGLE != 0 {

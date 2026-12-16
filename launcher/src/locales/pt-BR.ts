@@ -854,6 +854,8 @@ export default {
   "Native PC Actions": "Ações nativas de PC",
   "Native action": "Ação nativa",
   "Neural Rendering (DLSS 5)": "Renderização neural (DLSS 5)",
+  "Neural Rendering hotkey": "Atalho da renderização neural",
+  "Press once to switch DLSS 5 Neural Rendering on or off during play. Choose a key not used by other controls or overlays.": "Pressione uma vez para ativar ou desativar a renderização neural do DLSS 5 durante o jogo. Escolha uma tecla que não seja usada por outros controles ou sobreposições.",
   "Neural Rendering resolution": "Resolução da renderização neural",
   "No": "Não",
   "No GPU reported": "Nenhuma GPU informada",

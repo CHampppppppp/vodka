@@ -838,6 +838,8 @@ export default {
   "Native action": "Yerleşik eylem",
   "Native mods": "Yerel modlar",
   "Neural Rendering (DLSS 5)": "Nöral işleme (DLSS 5)",
+  "Neural Rendering hotkey": "Nöral işleme kısayolu",
+  "Press once to switch DLSS 5 Neural Rendering on or off during play. Choose a key not used by other controls or overlays.": "Oyun sırasında DLSS 5 nöral işlemeyi açmak veya kapatmak için bir kez basın. Diğer kontrollerin veya ekran katmanlarının kullanmadığı bir tuş seçin.",
   "Neural Rendering resolution": "Nöral işleme çözünürlüğü",
   "Newly translated": "Yeni dönüştürülen",
   "No": "Hayır",

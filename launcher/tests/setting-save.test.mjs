@@ -276,6 +276,8 @@ test('Neural Rendering is opt-in on eligible native RTX GPUs with an upscaler an
       'GeForce RTX 50900', 'GeForce RTX 4070fake', 'GeForce RTX 6090'].map(gpu => ({ ...nvidia, gpu })),
   ]) {
     assert.equal(dim(gpu)('neural_rendering'), true)
+    assert.equal(dim(gpu)('neural_rendering_key'), true)
+    assert.equal(dim(gpu, { neural_rendering_key: 'F3' })('neural_rendering_key'), false)
     assert.equal(dim(gpu, { neural_rendering: 'on' })('neural_rendering'), false)
     assert.equal(dim(gpu, { neural_rendering: 'on' })('neural_rendering_scale'), true)
   }
@@ -285,6 +287,7 @@ test('Neural Rendering is opt-in on eligible native RTX GPUs with an upscaler an
     const gpu = { ...nvidia, gpu: name }
     const wine = ['proton', 'wine']
     assert.equal(dim(gpu, {}, wine)('neural_rendering'), true, name)
+    assert.equal(dim(gpu, {}, wine)('neural_rendering_key'), true, name)
     const stale = dim(gpu, { neural_rendering: 'on' }, wine)
     assert.equal(stale('neural_rendering'), false, name)
     assert.equal(stale('neural_rendering_scale'), true, name)
@@ -292,11 +295,13 @@ test('Neural Rendering is opt-in on eligible native RTX GPUs with an upscaler an
       const off = dim(gpu, { upscaler })
       assert.equal(off('neural_rendering'), false, name)
       assert.equal(off('neural_rendering_scale'), true, name)
+      assert.equal(off('neural_rendering_key'), false, name)
       assert.equal(dim(gpu, { upscaler, neural_rendering: 'on' })('neural_rendering_scale'), false, name)
     }
   }
   for (const upscaler of ['off', 'unknown']) {
     assert.equal(dim(rtx, { upscaler })('neural_rendering'), true)
+    assert.equal(dim(rtx, { upscaler })('neural_rendering_key'), true)
     assert.equal(dim(rtx, { upscaler, neural_rendering: 'on' })('neural_rendering'), false)
     assert.equal(dim(rtx, { upscaler, neural_rendering: 'on' })('neural_rendering_scale'), true)
   }
@@ -306,6 +311,21 @@ test('Neural Rendering is opt-in on eligible native RTX GPUs with an upscaler an
   app.saveTitleSetting('neural_rendering_scale', '25%')
   assert.deepEqual(app.batch, { neural_rendering_scale: '25%' })
   assert.equal(app.settingValue('neural_rendering'), 'on')
+})
+
+test('choosing and clearing the DLSS 5 hotkey preserves the effect and its scale', () => {
+  const key = 'neural_rendering_key'
+  const app = launcher(nvidia, { neural_rendering: 'off', neural_rendering_scale: '75%' })
+  const choices = segmentedTitleControls[key]
+  assert.deepEqual(choices.map(o => o.value), ['default', 'F1', 'F2', 'F3', 'F12'])
+  assert.equal(choices[0].label, 'Off')
+  for (const value of ['F2', 'default']) {
+    app.saveTitleSetting(key, value)
+    assert.deepEqual(app.batch, { [key]: value })
+    assert.equal(app.settingValue(key), value)
+    assert.equal(app.settingValue('neural_rendering'), 'off')
+    assert.equal(app.settingValue('neural_rendering_scale'), '75%')
+  }
 })
 
 test('Frame Warp works with DLSS or Auto Frame Generation on NVIDIA regardless of upscaler brand', () => {

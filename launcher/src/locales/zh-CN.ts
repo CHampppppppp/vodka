@@ -913,6 +913,8 @@ export default {
   "Native action": "原生操作",
   "Native mods": "原生模组",
   "Neural Rendering (DLSS 5)": "神经渲染（DLSS 5）",
+  "Neural Rendering hotkey": "神经渲染快捷键",
+  "Press once to switch DLSS 5 Neural Rendering on or off during play. Choose a key not used by other controls or overlays.": "游戏中按一次即可开启或关闭 DLSS 5 神经渲染。请选择其他操作和叠加层未占用的按键。",
   "Neural Rendering resolution": "神经渲染分辨率",
   "Newly translated": "本次转换",
   "No": "否",

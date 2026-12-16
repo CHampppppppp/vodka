@@ -84,6 +84,8 @@ Run `.\vodka.exe config` to see the active data and cache paths. On Windows they
 
 Neural Rendering is experimental and off by default. It requires native Windows, an active upscaler and a current NVIDIA driver. Use **Get Runtimes** to install the model. GeForce RTX 50 and recognized RTX PRO Blackwell workstation and laptop GPUs require a signed NVIDIA model and confirmation from NGX. GeForce RTX 20/30/40 and recognized RTX A-series and RTX Ada workstation and laptop GPUs prefer the signed model and can use the SHA-256-verified openNR fallback with driver 610.88 or newer. A model number alone, such as RTX 5000, does not identify the architecture.
 
+To compare the effect in the same scene, set **Neural Rendering hotkey** in **Settings → Upscaling & Frame Gen** or **F10 → Picture**. Choose an unused **F1**, **F2**, **F3** or **F12**. Each press toggles Neural Rendering and saves the change just like F10. The shortcut is off by default (`neural_rendering_key = default` in `settings.ini`). **F6** still toggles cursor lock.
+
 ### Native DLSS Frame Generation on RTX 20/30/40/50 (Built-in MFG-Unlocker)
 
 On NVIDIA RTX GPUs (including RTX 20/30/40 series), the launcher integrates [Universal MFG-Unlocker v1.7.3](https://github.com/dashdogy/MFG-Unlocker) directly alongside NVIDIA Streamline so you get **native DLSS Frame Generation (2×–4×) + NVIDIA Reflex** with much higher visual quality than FSR Frame Generation:

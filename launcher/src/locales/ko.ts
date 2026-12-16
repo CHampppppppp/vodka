@@ -922,6 +922,8 @@ export default {
   "Native action": "네이티브 동작",
   "Native mods": "네이티브 모드",
   "Neural Rendering (DLSS 5)": "뉴럴 렌더링 (DLSS 5)",
+  "Neural Rendering hotkey": "뉴럴 렌더링 단축키",
+  "Press once to switch DLSS 5 Neural Rendering on or off during play. Choose a key not used by other controls or overlays.": "게임 중 키를 누를 때마다 DLSS 5 뉴럴 렌더링이 켜지거나 꺼집니다. 다른 조작이나 오버레이에서 사용하지 않는 키를 선택하세요.",
   "Neural Rendering resolution": "뉴럴 렌더링 해상도",
   "Newly translated": "새로 변환됨",
   "No": "아니요",
