@@ -246,12 +246,13 @@ function getFieldDimState(key: string): { disabled: boolean; offHint?: string } 
     }
     if (key === 'frame_warp_reach' && !enabled) return { disabled: true }
   }
-  if (key === 'neural_rendering' || key === 'neural_rendering_scale' || key === 'neural_rendering_key') {
+  // Keep the shortcut editable independently so players can free F2 even
+  // when their current GPU or upscaler cannot use Neural Rendering.
+  if (key === 'neural_rendering' || key === 'neural_rendering_scale') {
     // A stale preference must always be switchable off. The runtime checks
     // the selected adapter, model signature and driver before collecting guides.
     const enabled = settingValue('neural_rendering') === 'on'
     if (key === 'neural_rendering' && enabled) return { disabled: false }
-    if (key === 'neural_rendering_key' && settingValue(key) !== 'default') return { disabled: false }
     if (state.boot?.platform?.runnerChoices?.length !== 0) {
       return { disabled: true, offHint: t(friendlyDescriptions.neural_rendering) }
     }
@@ -456,8 +457,9 @@ function renderTitleSettingRow(def: Definition): string {
       ? 'Series S DLAA requires DLSS and a resolution up to 2560×1440.'
       : friendlyDescriptions[def.key] ?? def.description
 
+  const shortcut = current === 'default' ? def.defaultDetail : current
   const hotkeyError = def.key === 'neural_rendering_key'
-    ? state.hotkeyError ?? (current !== 'default' && !state.capturingBind ? shortcutConflict(current) : undefined)
+    ? state.hotkeyError ?? (shortcut && shortcut !== 'off' && !state.capturingBind ? shortcutConflict(shortcut) : undefined)
     : undefined
   let controlHtml = ''
   let cellClass = 'setting-control-cell'
@@ -472,14 +474,15 @@ function renderTitleSettingRow(def: Definition): string {
         <span class="slider-readout ${sl.isDefault ? 'is-default' : ''}" id="slider-readout-${esc(def.key)}">${esc(sl.text)}</span>
       </div>`
   } else if (def.key === 'neural_rendering_key') {
+    const label = shortcut && shortcut !== 'off' ? shortcut : t('Off')
     controlHtml = state.capturingBind?.action === def.key
       ? `<span class="kb-capture-box">
           <span class="kb-capture-prompt" role="status">${tx('Press a shortcut…')}</span>
           <button type="button" class="btn sm ghost" id="${id}" data-kb-cancel="1">${tx('Cancel')}</button>
         </span>`
       : `<button type="button" class="btn sm" id="${id}" data-kb-capture="${def.key}"
-          title="${tx('Click to rebind ({0})', current === 'default' ? t('Off') : current)}"${dim.disabled ? ' disabled' : ''}>
-          <bdi dir="ltr">${current === 'default' ? tx('Off') : esc(current)}</bdi>
+          title="${tx('Click to rebind ({0})', label)}"${dim.disabled ? ' disabled' : ''}>
+          <bdi dir="ltr">${esc(label)}</bdi>
         </button>`
   } else if (def.key === 'upscaler_mode') {
     cellClass += ' wide'

@@ -3,6 +3,10 @@
 
 use super::{Choice, c};
 
+/// The shortcut has a default even though the effect itself starts off.
+pub const DEFAULT: Choice = c("F2", 0x71 as f64);
+pub const OFF: Choice = c("off", 0.0);
+
 const CTRL: u16 = 1 << 8;
 const ALT: u16 = 1 << 9;
 const SHIFT: u16 = 1 << 10;
@@ -29,6 +33,7 @@ pub fn chord(vk: u8, down: &[u8]) -> Option<u16> {
 macro_rules! shortcuts {
     ($($name:literal => $vk:expr),+ $(,)?) => {
         &[
+            OFF,
             c("F4", 0x73 as f64),
             c("Shift+F4", (SHIFT | 0x73) as f64),
             $(

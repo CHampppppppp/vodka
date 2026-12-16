@@ -480,13 +480,24 @@ fn neural_rendering_hotkey_takes_only_the_bound_key_once_per_press() {
         let (_, left) = hotkeys_and_menu(PadState::default(), keys, Default::default(), false);
         left.into_iter().map(|k| k.virtual_key).collect::<Vec<_>>()
     };
-    for line in ["", "neural_rendering_key = off", "neural_rendering_key = F6", "neural_rendering_key = F7"] {
+    for line in ["", "neural_rendering_key = default", "neural_rendering_key = f2"] {
         configure(line);
-        assert_eq!(poll(&[0x71, 0x75]), [0x71, 0x75]);
+        assert!(!nr::asked(), "the default shortcut must not enable the effect");
+        assert!(poll(&[0x71]).is_empty());
+        assert!(nr::asked());
+        poll(&[]);
+    }
+    for line in ["neural_rendering_key = F6", "neural_rendering_key = F7"] {
+        configure(line);
+        assert_eq!(poll(&[0x75]), [0x75]);
         assert!(!nr::asked());
         poll(&[]);
     }
-    configure("neural_rendering_key = f2");
+    configure("neural_rendering_key = off");
+    assert_eq!(poll(&[0x71]), [0x71]);
+    assert!(!nr::asked());
+    poll(&[]);
+    configure("");
     for _ in 0..3 {
         assert_eq!(poll(&[0x70, 0x71, 0x75, b'W']), [0x70, 0x75, b'W']);
         assert!(nr::asked());
@@ -515,8 +526,15 @@ fn neural_rendering_hotkey_takes_only_the_bound_key_once_per_press() {
     assert!(nr::asked(), "changing modifiers cannot retrigger or leak a held shortcut");
     assert!(mnk::set_binding("MoveUp", Some(0x71)).unwrap_err().contains("Neural Rendering"));
     assert!(mnk::key_owner(0x71).is_none());
+    configure("neural_rendering_key = off");
+    mnk::set_binding("MoveUp", Some(0x71)).unwrap();
     configure("neural_rendering_key = default");
-    assert_eq!(poll(&[0x71]), [0x71]);
+    assert_eq!(poll(&[0x71]), [0x71], "an existing control takes precedence over the default");
+    assert!(!nr::asked());
+    poll(&[]);
+    mnk::set_binding("MoveUp", Some(b'W')).unwrap();
+    assert!(poll(&[0x71]).is_empty());
+    assert!(nr::asked(), "the default works when the key is free again");
     std::fs::remove_file(path).unwrap();
 }
 

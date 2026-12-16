@@ -666,6 +666,7 @@ fn parse_with_extras(text: &str, mut keep: impl FnMut(&str)) -> Result<Bindings>
 /// A shortcut must not take even an alternate or contextual gameplay key.
 /// Check virtual keys too, since bindings.ini permits both P and 0x50.
 pub fn check_hotkey(b: &Bindings, shortcut: &str) -> Result<()> {
+    let shortcut = if shortcut == crate::settings::DEFAULT { crate::settings::DEFAULT_HOTKEY } else { shortcut };
     let Some(vk) = crate::settings::hotkey_vk(shortcut) else { return Ok(()) };
     let primary = shortcut.rsplit('+').next().unwrap();
     let normalized = normalize_key(primary)?;
@@ -934,12 +935,14 @@ mod tests {
         for shortcut in ["Ctrl+K", "W", "Alt+7", "O"] {
             assert!(check_hotkey(&b, shortcut).is_err(), "{shortcut}");
         }
+        check_hotkey(&b, "default").unwrap();
         check_hotkey(&b, "Ctrl+P").unwrap();
         b.keys.insert("MoveUp".to_owned(), vec!["W".into(), "0x50".into(), "0x71".into(), "0xBC".into()]);
         for key in ["Ctrl+P", "F2", "Shift+Comma"] {
             assert!(check_hotkey(&b, key).unwrap_err().to_string().contains("MoveUp"));
         }
-        check_hotkey(&b, "default").unwrap();
+        assert!(check_hotkey(&b, "default").is_err());
+        check_hotkey(&b, "off").unwrap();
         check_hotkey(&b, "Ctrl+F12").unwrap();
         check_hotkey(&b, "Num7").unwrap();
     }

@@ -316,7 +316,8 @@ fn bind_control(s: &mut State, i: usize, vk: u8) {
 
 fn bind_neural_rendering(s: &mut State, o: usize, vk: u8, raw_vks: &[u8]) {
     if vk == 0x2E {
-        change(s, o, None);
+        let off = s.opts[o].def.choices.iter().position(|c| *c == hotkey::OFF).expect("off is a shortcut choice");
+        change(s, o, Some(off));
         return;
     }
     let key = hotkey::chord(vk, raw_vks);
@@ -336,7 +337,8 @@ fn bind_neural_rendering(s: &mut State, o: usize, vk: u8, raw_vks: &[u8]) {
     if let Some(owner) = reserved.or_else(|| mnk::key_owner(vk)) {
         s.menu.note = Some(format!("{name} is used by {owner}. Choose another key."));
     } else if let Some(i) = choice {
-        change(s, o, Some(i));
+        let pick = (s.opts[o].def.choices[i] != hotkey::DEFAULT).then_some(i);
+        change(s, o, pick);
         // Do not toggle on the next input poll while the captured key is down.
         s.menu.hotkey_down = Some((vk, false));
     } else {
@@ -1199,7 +1201,7 @@ fn show(s: &mut State) {
     }
     let line = s.menu.note.clone().or_else(|| {
         let opt = selected.filter(|o| o.def.target == Target::NeuralRenderingKey)?;
-        let owner = mnk::key_owner(opt.written()? as u16 as u8)?;
+        let owner = mnk::key_owner(super::neural_rendering_key()? as u8)?;
         Some(format!("Shortcut blocked: {} is used by {owner}.", opt.text(opt.wanted)))
     }).unwrap_or(state_line);
     rows.push(row(Band::Plain, vec![span(1, line, Tone::Later)]));
@@ -1892,7 +1894,8 @@ mod tests {
         }
         assert!(!nr::asked());
         assert_eq!(nr::scale(), 0.75);
-        assert_eq!(crate::settings::neural_rendering_key(), None);
+        assert_eq!(crate::settings::neural_rendering_key(), Some(0x71));
+        assert_eq!(s.opts[key].text(None), "default (F2)");
         s.menu.cursor[PICTURE_PAGE] = on_page(&s, PICTURE_PAGE).iter().position(|&o| o == key).unwrap();
         act_on(&mut s, CONFIRM);
         poll(&mut s, 0, false, &[]);
@@ -1916,7 +1919,7 @@ mod tests {
         let reread = options(&s.path, &file::File::parse(&saved));
         assert_eq!(reread[on].written(), Some(1.0));
         assert_eq!(reread[scale].written(), Some(0.5));
-        assert_eq!(reread[key].written(), Some(113.0));
+        assert_eq!(reread[key].written(), None, "recording F2 restores the default");
         poll(&mut s, NEURAL_RENDERING, true, &[0x71]);
         assert!(!nr::asked());
         assert_eq!(nr::scale(), 0.5);
@@ -1942,6 +1945,12 @@ mod tests {
         poll(&mut s, 0, false, &[]);
         poll(&mut s, 0, true, &[0x2E]);
         assert_eq!(crate::settings::neural_rendering_key(), None);
+        let cleared = std::fs::read_to_string(&s.path).unwrap();
+        assert!(cleared.contains("neural_rendering_key = off"));
+        assert_eq!(options(&s.path, &file::File::parse(&cleared))[key].written(), Some(0.0));
+        bind_neural_rendering(&mut s, key, 0x71, &[0x71]);
+        assert_eq!(crate::settings::neural_rendering_key(), Some(0x71));
+        assert!(std::fs::read_to_string(&s.path).unwrap().contains("neural_rendering_key = default"));
         change(&mut s, on, None);
         change(&mut s, scale, None);
         assert!(!nr::asked());

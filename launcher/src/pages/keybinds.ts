@@ -276,7 +276,7 @@ export function captureNeuralShortcut(event: KeyboardEvent): void {
   const conflict = shortcutConflict(shortcut)
   state.capturingBind = null
   if (event.code === 'Delete' && !event.metaKey) {
-    saveTitleSetting(key, 'default')
+    saveTitleSetting(key, 'off')
   } else if (conflict) {
     state.hotkeyError = conflict
   } else if (event.metaKey || !token || !state.definitions.get(key)?.choices.includes(shortcut)) {
@@ -284,7 +284,7 @@ export function captureNeuralShortcut(event: KeyboardEvent): void {
   } else if (!state.bindingsState || state.bindingsLoading) {
     state.hotkeyError = state.bindingsLoading ? t('Loading bindings.ini…') : t('Could not load bindings.ini.')
   } else {
-    saveTitleSetting(key, shortcut)
+    saveTitleSetting(key, shortcut === state.definitions.get(key)?.defaultDetail ? 'default' : shortcut)
   }
   views.drawSettingsTabContent()
   el('setting-' + key)?.focus({ preventScroll: true })
@@ -294,8 +294,8 @@ function commitCapturedKey(token: string): void {
   if (!state.capturingBind || !state.bindingsState) return
   const { action, index } = state.capturingBind
   state.capturingBind = null
-  const shortcut = state.values?.neural_rendering_key
-  if (shortcut && shortcutToken(token) === shortcut.split('+').at(-1)) {
+  const shortcut = state.values?.neural_rendering_key ?? state.definitions?.get('neural_rendering_key')?.defaultDetail
+  if (shortcut && shortcut !== 'off' && shortcutToken(token) === shortcut.split('+').at(-1)) {
     setNotice(t('{0} is used by {1}. Choose another key.', formatKeyLabel(token), t('Neural Rendering hotkey')), true)
     views.drawSettingsTabContent()
     return
