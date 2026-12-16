@@ -1086,13 +1086,25 @@ fn radio_on() -> bool {
     RADIO.load(Ordering::Relaxed) && speaker_live()
 }
 
+/// A default-on switch (`LARP_DS_SPEAKER`, `LARP_DS_POLICE_RADIO`,
+/// `LARP_HAPTICS_PS5_LAYERS`): unset or empty is on; `0`/`off`/`false`/`no`
+/// is off; `1`/`on`/`true`/`yes` is on; any other word is on, with a warning,
+/// so a typo doesn't turn a feature off unnoticed.
+fn on_unless_off(name: &str, raw: Option<&str>) -> bool {
+    let v = raw.map_or("", str::trim);
+    let is = |words: &[&str]| words.iter().any(|w| v.eq_ignore_ascii_case(w));
+    if is(&["0", "off", "false", "no"]) {
+        return false;
+    }
+    if !v.is_empty() && !is(&["1", "on", "true", "yes"]) {
+        tracing::warn!(value = v, "{name} is not an on/off word; read as on");
+    }
+    true
+}
+
 /// `LARP_DS_POLICE_RADIO` / the F10 row: on unless `0`/`off`/`false`/`no`.
 fn parse_radio(raw: &str) -> bool {
-    let v = raw.trim();
-    !(v == "0"
-        || v.eq_ignore_ascii_case("off")
-        || v.eq_ignore_ascii_case("false")
-        || v.eq_ignore_ascii_case("no"))
+    on_unless_off("LARP_DS_POLICE_RADIO", Some(raw))
 }
 
 /// Turns the police radio on the pad speaker on or off (F10, at once). The
@@ -1356,7 +1368,7 @@ pub(super) fn set_gain_db(db: f32) {
 #[allow(dead_code)] // live F10 setting in LarpCity; VODKA sets it at start
 pub(super) fn set_speaker(mode: &str) {
     SPEAKER.store(
-        parse_haptics_setting(Some(mode)) != HapticsSetting::Off,
+        on_unless_off("LARP_DS_SPEAKER", Some(mode)),
         Ordering::Relaxed,
     );
     refresh_route_six();
@@ -1576,8 +1588,11 @@ pub(super) unsafe fn apply_asked(base: usize, size: usize) {
     }
     GAIN.store(gain_from_env().to_bits(), Ordering::Relaxed);
     RUMBLE_MIX.store(rumble_mix_from_env().to_bits(), Ordering::Relaxed);
-    let speaker = parse_haptics_setting(std::env::var("LARP_DS_SPEAKER").ok().as_deref());
-    SPEAKER.store(speaker != HapticsSetting::Off, Ordering::Relaxed);
+    let speaker = std::env::var("LARP_DS_SPEAKER").ok();
+    SPEAKER.store(
+        on_unless_off("LARP_DS_SPEAKER", speaker.as_deref()),
+        Ordering::Relaxed,
+    );
     SPK_GAIN.store(speaker_gain_from_env().to_bits(), Ordering::Relaxed);
     TRAMPOLINE.store(trampoline as usize, Ordering::Relaxed);
     IMAGE.store(base, Ordering::Relaxed);
@@ -1615,8 +1630,8 @@ pub(super) unsafe fn apply_asked(base: usize, size: usize) {
         OUTPUT_LAYOUT_AT.store(base + OUTPUT_LAYOUT, Ordering::Relaxed);
     }
     let ps5_layers = std::env::var("LARP_HAPTICS_PS5_LAYERS").ok();
-    if ps5_layers.as_deref().map(str::trim) == Some("0") {
-        tracing::info!("haptics: PS5 haptics layers off (LARP_HAPTICS_PS5_LAYERS=0)");
+    if !on_unless_off("LARP_HAPTICS_PS5_LAYERS", ps5_layers.as_deref()) {
+        tracing::info!("haptics: PS5 haptics layers off (LARP_HAPTICS_PS5_LAYERS)");
     } else if PS5_LAYERS_GATE + PS5_LAYERS_GATE_BYTES.len() <= size
         // SAFETY: inside the mapped image (checked first).
         && unsafe {
@@ -2772,6 +2787,19 @@ mod tests {
         assert!(!parse_radio("0"));
         assert!(!parse_radio(" Off"));
         assert!(!parse_radio("false"));
+    }
+
+    #[test]
+    fn default_on_switches_take_every_off_word_and_read_anything_else_as_on() {
+        let on = |raw: Option<&str>| on_unless_off("LARP_TEST", raw);
+        assert!(on(None), "unset: on");
+        assert!(on(Some("")), "empty: on");
+        assert!(on(Some(" 1 ")));
+        assert!(on(Some("Yes")));
+        for off in ["0", " off", "FALSE", "no"] {
+            assert!(!on(Some(off)), "{off:?} is off");
+        }
+        assert!(on(Some("garbage")), "an unknown word reads as on");
     }
 
     #[test]

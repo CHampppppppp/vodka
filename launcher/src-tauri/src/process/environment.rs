@@ -487,7 +487,7 @@ pub(super) fn build(
         child.env("LARP_DS_BT_HAPTICS", "0");
     }
     if !launch.ds_ps5_layers {
-        // (the runtime turns the layers off for the literal `0` only)
+        // (the runtime reads `0`/`off`/`false`/`no` as off; the launcher sends `0`)
         child.env("LARP_HAPTICS_PS5_LAYERS", "0");
     }
     if !launch.ds_full_power {
