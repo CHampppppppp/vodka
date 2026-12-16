@@ -246,13 +246,12 @@ function getFieldDimState(key: string): { disabled: boolean; offHint?: string } 
     }
     if (key === 'frame_warp_reach' && !enabled) return { disabled: true }
   }
-  // Keep the shortcut editable independently so players can free F2 even
-  // when their current GPU or upscaler cannot use Neural Rendering.
-  if (key === 'neural_rendering' || key === 'neural_rendering_scale') {
+  if (key === 'neural_rendering' || key === 'neural_rendering_scale' || key === 'neural_rendering_key') {
     // A stale preference must always be switchable off. The runtime checks
     // the selected adapter, model signature and driver before collecting guides.
     const enabled = settingValue('neural_rendering') === 'on'
     if (key === 'neural_rendering' && enabled) return { disabled: false }
+    if (key === 'neural_rendering_key' && settingValue(key) !== 'default') return { disabled: false }
     if (state.boot?.platform?.runnerChoices?.length !== 0) {
       return { disabled: true, offHint: t(friendlyDescriptions.neural_rendering) }
     }

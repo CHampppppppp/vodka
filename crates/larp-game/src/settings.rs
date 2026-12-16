@@ -114,7 +114,7 @@ impl Target {
             Target::RayReconstruction => Some("off"),
             Target::NeuralRendering => Some("off"),
             Target::NeuralRenderingScale => Some("100%"),
-            Target::NeuralRenderingKey => Some(hotkey::DEFAULT.text),
+            Target::NeuralRenderingKey => Some("off"),
             Target::Sharpener => Some("rcas"),
             Target::Reflex => Some("on"),
             Target::FrameWarp => Some("off"),
@@ -315,6 +315,7 @@ impl Setting {
     /// The launcher calls the profile-dependent upscaler default Auto.
     pub fn is_default_value(&self, value: &str) -> bool {
         value.eq_ignore_ascii_case("default")
+            || (self.target == Target::NeuralRenderingKey && value.eq_ignore_ascii_case("off"))
             || (self.target == Target::UpscalerScale && value.eq_ignore_ascii_case("auto"))
     }
 

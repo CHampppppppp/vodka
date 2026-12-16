@@ -306,7 +306,7 @@ fn save_settings(
 ) -> Reply<Values> {
     let _lock = settings_write(&state.settings_io)?;
     reply(config::data_dir(&data_dir).and_then(|dir| {
-        if let Some(key) = changes.get(settings::HOTKEY).filter(|key| *key != settings::HOTKEY_OFF) {
+        if let Some(key) = changes.get(settings::HOTKEY).filter(|key| *key != settings::DEFAULT) {
             let path = bindings::resolve_path(
                 &bindings_path.context("Missing bindings path")?, &game_dir.context("Missing game path")?,
                 &data_dir, &state.base,
@@ -320,37 +320,27 @@ fn save_settings(
 
 // Run under the same write lock as save_settings, including resets. A
 // launcher opened before an in-game edit may have stale settings.
-fn check_binding_edit(data_dir: &Path, path: &Path, edited: &bindings::Bindings) -> Result<()> {
-    let values = if data_dir.as_os_str().is_empty() { Values::new() } else { settings::load(data_dir)? };
-    let shortcut = values.get(settings::HOTKEY).map_or(settings::DEFAULT, String::as_str);
-    let result = bindings::check_hotkey(edited, shortcut);
-    // A player may already use F2 on upgrade. Never block an unrelated edit
-    // that leaves that action alone. The runtime gives the old control priority.
-    if result.is_err() && shortcut == settings::DEFAULT
-        && let Some(previous) = bindings::load(path)?.bindings
+fn check_binding_edit(data_dir: &Path, edited: &bindings::Bindings) -> Result<()> {
+    if !data_dir.as_os_str().is_empty()
+        && let Some(key) = settings::load(data_dir)?.get(settings::HOTKEY)
     {
-        let mut changed = edited.clone();
-        changed.keys.retain(|action, keys| previous.keys.get(action) != Some(keys));
-        return bindings::check_hotkey(&changed, shortcut);
+        bindings::check_hotkey(edited, key)?;
     }
-    result
+    Ok(())
 }
 
 #[test]
-fn existing_f2_binding_survives_upgrade_without_blocking_other_edits() {
+fn f2_is_available_for_gameplay_until_explicitly_bound() {
     let root = tempfile::tempdir().unwrap();
     let dir = root.path();
-    let path = dir.join("bindings.ini");
     let mut edited = bindings::Bindings::default();
     edited.keys.insert("Horn".into(), vec!["F2".into()]);
-    assert!(check_binding_edit(dir, &path, &edited).is_err());
-    fs::write(&path, bindings::format_ini(&edited)).unwrap();
-    edited.keys.insert("MoveUp".into(), vec!["P".into()]);
-    check_binding_edit(dir, &path, &edited).unwrap();
-    edited.keys.insert("MoveUp".into(), vec!["0x71".into()]);
-    assert!(check_binding_edit(dir, &path, &edited).is_err());
-    settings::save(dir, &Values::from([(settings::HOTKEY.into(), "off".into())])).unwrap();
-    check_binding_edit(dir, &path, &edited).unwrap();
+    check_binding_edit(dir, &edited).unwrap();
+    let set = |value: &str| settings::save(dir, &Values::from([(settings::HOTKEY.into(), value.into())])).unwrap();
+    set("Ctrl+F2");
+    assert!(check_binding_edit(dir, &edited).is_err());
+    set(settings::DEFAULT);
+    check_binding_edit(dir, &edited).unwrap();
 }
 
 #[tauri::command]
@@ -375,12 +365,10 @@ fn save_bindings(
     bindings: bindings::Bindings,
 ) -> Reply<bindings::BindingsPayload> {
     let _lock = settings_write(&state.settings_io)?;
+    reply(check_binding_edit(&data_dir, &bindings))?;
     reply(bindings::write_resolved(
         &bindings_path, &game_dir, &data_dir, &state.base, Some(&expected),
-        |path| {
-            check_binding_edit(&data_dir, path, &bindings)?;
-            bindings::edit(path, &expected, Some(bindings.clone()))
-        },
+        |path| bindings::edit(path, &expected, Some(bindings.clone())),
     ))
 }
 
@@ -393,12 +381,10 @@ fn reset_bindings(
     expected: bindings::Source,
 ) -> Reply<bindings::BindingsPayload> {
     let _lock = settings_write(&state.settings_io)?;
+    reply(check_binding_edit(&data_dir, &bindings::Bindings::default()))?;
     reply(bindings::write_resolved(
         &bindings_path, &game_dir, &data_dir, &state.base, Some(&expected),
-        |path| {
-            check_binding_edit(&data_dir, path, &bindings::Bindings::default())?;
-            bindings::edit(path, &expected, None)
-        },
+        |path| bindings::edit(path, &expected, None),
     ))
 }
 

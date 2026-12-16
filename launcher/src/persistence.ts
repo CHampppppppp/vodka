@@ -1,7 +1,7 @@
 import { segmentedTitleControls, titleSwitchOff } from './controls'
 import { flashSaved, setNotice, updateSyncPill } from './feedback'
 import { t } from './i18n'
-import { el, formatChoiceLabel, frameGenerationOptions, settingValue, shortcutConflict } from './render'
+import { el, formatChoiceLabel, frameGenerationOptions, settingValue } from './render'
 import { vendor } from './runtimePlan'
 import { state } from './state'
 import { type LinuxOptions, type Values } from './types'
@@ -120,12 +120,8 @@ function flushSettingWrites(flashLabel?: string): Promise<void> {
 
 function saveTitleSetting(key: string, nextValue: string, label?: string, debounceMs = 0): void {
   if (state.config?.linux && Object.hasOwn(state.config.linux.pins, key)) return
-  const defaultKey = key === 'neural_rendering_key' ? state.definitions.get(key)?.defaultDetail : undefined
-  if (key === 'neural_rendering_key') {
-    state.hotkeyError = nextValue === 'default' && defaultKey ? shortcutConflict(defaultKey) : undefined
-    if (state.hotkeyError) return
-  }
   state.settingsRequest++ // Invalidate older reads and writes even while this edit is debounced.
+  if (key === 'neural_rendering_key') state.hotkeyError = undefined
   if (nextValue === 'default') delete state.values[key]
   else state.values[key] = nextValue
   state.pendingSettingWrites[key] = nextValue
@@ -142,7 +138,7 @@ function saveTitleSetting(key: string, nextValue: string, label?: string, deboun
   const readable = label ?? state.definitions.get(key)?.label ?? key
   // A default write can mean Off, Borderless or Full depending on the control.
   const option = segmentedTitleControls[key]?.find(opt => opt.matches?.includes(nextValue) ?? opt.value === nextValue)
-  const valLabel = defaultKey && nextValue === 'default' ? defaultKey : option ? t(option.label)
+  const valLabel = option ? t(option.label)
     : titleSwitchOff[key] === nextValue ? t('Off') : formatChoiceLabel(nextValue)
   const flashMsg = `${t(readable)}: ${valLabel}`
 

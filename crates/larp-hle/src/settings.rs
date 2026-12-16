@@ -352,10 +352,7 @@ fn ours(target: Target, value: Option<f64>) {
         Target::RayReconstruction => larp_gpu::rr::ask(value.map(|v| v != 0.0)),
         Target::NeuralRendering => larp_gpu::dlss::nr::ask(value.map(|v| v != 0.0)),
         Target::NeuralRenderingScale => larp_gpu::dlss::nr::ask_scale(value),
-        Target::NeuralRenderingKey => {
-            let key = value.unwrap_or(larp_game::settings::hotkey::DEFAULT.value);
-            NEURAL_RENDERING_KEY.store(key as u16, Ordering::Relaxed);
-        }
+        Target::NeuralRenderingKey => NEURAL_RENDERING_KEY.store(value.unwrap_or(0.0) as u16, Ordering::Relaxed),
         Target::FrameGenerator => larp_gpu::dlssfg::ask_generator(value.map(|v| v as u32)),
         Target::TextureDetail => larp_gpu::cardmem::ask_texture_drop(value.unwrap_or(0.0) as u32),
         Target::FirstPerson => crate::firstperson::set(value == Some(1.0)),

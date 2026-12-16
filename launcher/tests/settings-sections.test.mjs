@@ -179,10 +179,10 @@ test('recording a shortcut never saves a conflict or overwrites an existing cont
   const key = 'neural_rendering_key'
   const saved = [], notices = []
   const fixture = {
-    definitions: new Map([[key, { defaultDetail: 'F2', choices: ['F2', 'Ctrl+Shift+F2', 'W', 'Ctrl+K'] }]]),
-    bindingsState: { keys: defaultKeys }, values: { [key]: 'F3' }, shortcutOwner, shortcutToken, keybindGroups,
+    definitions: new Map([[key, { defaultDetail: 'off', choices: ['F2', 'Ctrl+Shift+F2', 'W', 'Ctrl+K'] }]]),
+    bindingsState: { keys: { ...defaultKeys } }, values: { [key]: 'F3' }, shortcutOwner, shortcutToken, keybindGroups,
     el() {}, drawSettingsTabContent() {}, t: (s, ...args) => s.replace(/\{(\d)\}/g, (_, i) => args[i]),
-    setNotice(text) { notices.push(text) }, saveTitleSetting(k, v) { saved.push([k, v]) },
+    setNotice(text) { notices.push(text) }, saveTitleSetting(k, v) { saved.push([k, v]) }, persistBindings() {},
   }
   runInNewContext(launcherScript(handlers.map(n => n.getText().replace('export ', '')).join('\n')), fixture)
   for (const code of ['F5', 'F6', 'F7', 'F8', 'F9', 'F10', 'F11', 'KeyW', 'KeyK', 'Tab', 'F4']) {
@@ -200,15 +200,16 @@ test('recording a shortcut never saves a conflict or overwrites an existing cont
   fixture.captureNeuralShortcut({ code: 'F2', key: 'F2', ctrlKey: true, shiftKey: true })
   fixture.captureNeuralShortcut({ code: 'Delete', key: 'Delete' })
   fixture.captureNeuralShortcut({ code: 'F2', key: 'F2' })
-  assert.deepEqual(saved, [[key, 'Ctrl+Shift+F2'], [key, 'off'], [key, 'default']])
+  assert.deepEqual(saved, [[key, 'Ctrl+Shift+F2'], [key, 'default'], [key, 'F2']])
   fixture.capturingBind = { action: 'MoveUp', index: 0 }
   fixture.commitCapturedKey('0x72')
   assert.match(notices[0], /Neural Rendering hotkey/)
+  assert.deepEqual(fixture.bindingsState.keys.MoveUp, ['W'])
   delete fixture.values[key]
   fixture.capturingBind = { action: 'MoveUp', index: 0 }
   fixture.commitCapturedKey('0x71')
-  assert.match(notices[1], /F2.*Neural Rendering hotkey/)
-  assert.deepEqual(fixture.bindingsState.keys.MoveUp, ['W'])
+  assert.equal(notices.length, 1)
+  assert.deepEqual(Array.from(fixture.bindingsState.keys.MoveUp), ['0x71'])
 })
 
 test('Clear removes one colliding slot and saves once, preserving unrelated keys and actions', () => {

@@ -13,13 +13,9 @@ mod title;
 pub use title::{Page, SETTINGS};
 
 pub const HOTKEY: &str = "neural_rendering_key";
-pub const DEFAULT_HOTKEY: &str = title::hotkey::DEFAULT.text;
-pub const HOTKEY_OFF: &str = title::hotkey::OFF.text;
 
 pub fn hotkey_vk(text: &str) -> Option<u8> {
-    title::hotkey::CHOICES.iter()
-        .find(|choice| choice.text == text && choice.text != HOTKEY_OFF)
-        .map(|choice| choice.value as u16 as u8)
+    title::hotkey::CHOICES.iter().find(|choice| choice.text == text).map(|choice| choice.value as u16 as u8)
 }
 
 pub type Values = BTreeMap<String, String>;
@@ -391,13 +387,11 @@ mod tests {
     }
 
     #[test]
-    fn neural_rendering_key_defaults_to_f2_and_can_be_disabled_independently() {
+    fn neural_rendering_key_is_optional_and_preserves_the_effect() {
         let key = "neural_rendering_key";
         let def = definitions().into_iter().find(|d| d.key == key).unwrap();
-        assert_eq!(def.default_detail, Some("F2"));
-        assert_eq!(hotkey_vk(DEFAULT_HOTKEY), Some(0x71));
-        assert_eq!(hotkey_vk(HOTKEY_OFF), None);
-        for key in ["off", "F1", "F2", "F3", "F12", "P", "Ctrl+Alt+Shift+Num4", "Alt+F2"] {
+        assert_eq!(def.default_detail, Some("off"));
+        for key in ["F1", "F2", "F3", "F12", "P", "Ctrl+Alt+Shift+Num4", "Alt+F2"] {
             assert!(def.choices.contains(&key));
         }
         let text = "[picture]\nneural_rendering = on\nneural_rendering_scale = 75%\n";
@@ -408,7 +402,7 @@ mod tests {
             assert_eq!(parse(&rewrite(&saved, &change(DEFAULT)).unwrap()), parse(text));
         }
         assert_eq!(parse("neural_rendering_key = f2")[key], "F2");
-        assert_eq!(parse("neural_rendering_key = OFF")[key], HOTKEY_OFF);
+        assert!(parse("neural_rendering_key = off").is_empty());
         assert!(parse("neural_rendering_key = default").is_empty());
         for invalid in ["Alt+F4", "Ctrl+F6", "F7", "F10", "F11", "Ctrl", "Shift+Shift+P", "113"] {
             assert!(rewrite(text, &change(invalid)).is_err());

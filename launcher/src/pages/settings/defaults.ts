@@ -3,7 +3,7 @@ import { flashSaved } from '../../feedback'
 import { t } from '../../i18n'
 import { applyThemeToDocument, buildThemeForPreset, detectActivePreset, hasCustomTokenOverrides } from '../../palette'
 import { flushSettingWrites, saveConfig } from '../../persistence'
-import { isFieldModified, shortcutConflict, tx } from '../../render'
+import { isFieldModified, tx } from '../../render'
 import { applyUiScale, readUiScale, writeUiScale } from '../../scale'
 import { state } from '../../state'
 import { views } from '../../views'
@@ -77,14 +77,6 @@ export async function resetActiveSettingsTab(hooks: ResetHooks): Promise<void> {
   }
   const changed = changedSettings(sections)
   const keys = section.keys.filter(key => changed.has(key) && !key.startsWith('runner-'))
-  if (keys.includes('neural_rendering_key')) {
-    const shortcut = state.definitions.get('neural_rendering_key')?.defaultDetail
-    state.hotkeyError = shortcut ? shortcutConflict(shortcut) : undefined
-    if (state.hotkeyError) {
-      views.drawSettingsTabContent()
-      return
-    }
-  }
   const overrides = section.keys.filter(key => changed.has(key) && key.startsWith('runner-'))
   if (overrides.length) await resetOverrides(overrides)
   let launchChanged = false
