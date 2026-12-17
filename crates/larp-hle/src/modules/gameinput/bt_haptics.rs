@@ -26,7 +26,7 @@
 //! flags byte turns the actuators to rumble emulation and silences these
 //! samples, so while they stream the reader sends its `0x31` reports without
 //! those bits or motor speeds ([`for_audio_haptics`]), and the title's rumble
-//! is played on the actuators instead ([`RumbleSynth`]): the heavy (low)
+//! is played on the actuators instead ([`super::bt_mix::Mixer`]): the heavy (low)
 //! motor on the left actuator, the light (high) one on the right.
 
 /// Rate of the samples the pad takes.
@@ -56,18 +56,6 @@ const TAPS: usize = 95;
 const CUTOFF_HZ: f32 = 1_300.0;
 /// The rate it runs at.
 const SOURCE_RATE: f32 = 48_000.0;
-
-/// Rumble on the actuators: each motor as a tone, and how fast its level
-/// follows the title's.
-const HEAVY_HZ: f32 = 90.0;
-const LIGHT_HZ: f32 = 180.0;
-const ATTACK_MS: f32 = 4.0;
-const RELEASE_MS: f32 = 18.0;
-/// The rumble's level at full motor speed. The pad's own rumble emulation
-/// drives the actuators hard, so at full speed the tones take full scale,
-/// and a speed's level rises as its square root: half speed is already at
-/// 71 %, as a motor at half speed is felt well above half as strong.
-const RUMBLE_MIX: f32 = 1.0;
 
 /// A low-pass FIR (windowed sinc, Blackman window) that keeps one stereo
 /// frame of every [`DECIMATE`].
@@ -131,69 +119,60 @@ impl Decimator {
     }
 }
 
-/// The title's two motor speeds as tones at [`RATE`], their levels eased
-/// toward the speeds asked for so a change does not click.
-pub(super) struct RumbleSynth {
-    phase: [f32; 2],
-    level: [f32; 2],
+/// Only the title's waveform can start a stream. An overlapping motor is
+/// mixed once, after the FIR. On a held motor, go back to HID as soon as
+/// the waveform has drained instead of generating a motor-only stream.
+pub(super) struct Wave {
+    filter: Decimator,
+    mixer: super::bt_mix::Mixer,
+    tail: u32,
 }
 
-impl RumbleSynth {
+impl Wave {
     pub(super) fn new() -> Self {
         Self {
-            phase: [0.0; 2],
-            level: [0.0; 2],
+            filter: Decimator::new(),
+            mixer: Default::default(),
+            tail: 0,
         }
     }
 
-    /// Whether it still sounds.
-    pub(super) fn sounding(&self) -> bool {
-        self.level.iter().any(|&l| l > AUDIBLE)
+    pub(super) fn reset(&mut self) {
+        self.filter.history.fill([0.0; 2]);
+        self.filter.at = 0;
+        self.filter.phase = 0;
+        self.mixer = Default::default();
+        self.tail = 0;
     }
 
-    /// The next frame for motor speeds `low` (heavy, left) and `high`
-    /// (light, right), each `0..=65535`.
-    pub(super) fn next(&mut self, low: u16, high: u16) -> [f32; 2] {
-        let target = [
-            (f32::from(low) / 65_535.0).sqrt(),
-            (f32::from(high) / 65_535.0).sqrt(),
-        ];
-        let attack = 1.0 - (-1000.0 / (ATTACK_MS * RATE as f32)).exp();
-        let release = 1.0 - (-1000.0 / (RELEASE_MS * RATE as f32)).exp();
-        let mut out = [0f32; 2];
-        for (side, hz) in [HEAVY_HZ, LIGHT_HZ].into_iter().enumerate() {
-            let rate = if target[side] > self.level[side] {
-                attack
-            } else {
-                release
-            };
-            self.level[side] += (target[side] - self.level[side]) * rate;
-            out[side] = RUMBLE_MIX
-                * self.level[side]
-                * (2.0 * std::f32::consts::PI * self.phase[side]).sin();
-            self.phase[side] = (self.phase[side] + hz / RATE as f32).fract();
+    pub(super) fn render(
+        &mut self,
+        source: &[[f32; 2]; SOURCE_FRAMES],
+        gain: f32,
+        motors: (u16, u16),
+    ) -> Option<[[i8; 2]; REPORT_FRAMES]> {
+        let mut frames = [[0.0; 2]; REPORT_FRAMES];
+        let mut dest = frames.iter_mut();
+        for frame in source {
+            let pair = frame.map(|v| if v.is_finite() { v * gain } else { 0.0 });
+            if let Some(filtered) = self.filter.push(pair) {
+                *dest.next().expect("exact decimation") = filtered;
+            }
         }
-        out
+        debug_assert!(dest.next().is_none());
+        if audible(&frames) {
+            self.tail = TAIL_REPORTS;
+        } else if motors == (0, 0) && self.tail > 0 {
+            self.tail -= 1;
+        } else {
+            // Preserve the FIR: an impulse in the very last source frame
+            // can first become audible at the start of the next report.
+            self.mixer = Default::default();
+            self.tail = 0;
+            return None;
+        }
+        Some(self.mixer.mix(&frames, motors))
     }
-}
-
-/// Above this a sample is bent toward full scale instead of cut off.
-const SOFT_KNEE: f32 = 0.8;
-
-/// `x` as is up to [`SOFT_KNEE`], then bent so it reaches full scale only
-/// at infinity: the haptic sounds and the rumble add up past it.
-pub(super) fn soft_clip(x: f32) -> f32 {
-    let a = x.abs();
-    if a <= SOFT_KNEE {
-        return x;
-    }
-    let room = 1.0 - SOFT_KNEE;
-    (SOFT_KNEE + room * ((a - SOFT_KNEE) / room).tanh()).copysign(x)
-}
-
-/// A sample as the pad takes it: signed 8 bits, clipped.
-pub(super) fn to_s8(x: f32) -> i8 {
-    (x * 127.0).round().clamp(-128.0, 127.0) as i8
 }
 
 /// Whether any of `frames` is louder than silence.
@@ -235,10 +214,19 @@ pub(super) fn for_audio_haptics(report: &mut [u8], seq: u8) {
     if report.len() < 78 || report[0] != 0x31 {
         return;
     }
-    report[1] = (seq & 0x0F) << 4;
     report[3] &= !0x03;
     report[5] = 0;
     report[6] = 0;
+    report[41] &= !0x04; // COMPATIBLE_VIBRATION2
+    sequence_state(report, seq);
+}
+
+/// State reports in hardware mode also share the sequence. Keep their motors.
+pub(super) fn sequence_state(report: &mut [u8], seq: u8) {
+    if report.len() < 78 || report[0] != 0x31 {
+        return;
+    }
+    report[1] = (seq & 0x0F) << 4;
     let crc = super::playstation::crc32(&[&[0xA2], &report[..74]]);
     report[74..78].copy_from_slice(&crc.to_le_bytes());
 }
@@ -342,44 +330,48 @@ mod tests {
     }
 
     #[test]
-    fn soft_clip_bends_only_near_full_scale() {
-        assert_eq!(soft_clip(0.5), 0.5);
-        assert_eq!(soft_clip(-0.8), -0.8);
-        assert!(soft_clip(1.0) > 0.9 && soft_clip(1.0) < 1.0);
-        assert!(soft_clip(-100.0) >= -1.0);
-        assert!(soft_clip(0.9) < soft_clip(1.2));
+    fn motors_alone_stay_on_hardware_and_return_after_the_fir_drains() {
+        let mut wave = Wave::new();
+        let mut src = [[0.0; 2]; SOURCE_FRAMES];
+        let motors = (u16::MAX, 0);
+        assert!(wave.render(&src, 1.0, motors).is_none());
+        src[SOURCE_FRAMES - 1] = [0.0, 1.0];
+        wave.render(&src, 1.0, motors);
+        src.fill([0.0; 2]);
+        let pcm = wave.render(&src, 1.0, motors).unwrap();
+        assert!(pcm.iter().any(|p| p[1] != 0));
+        assert!(pcm.iter().any(|p| p[0] > 75));
+        assert!(wave.render(&src, 1.0, motors).is_none());
+        assert!(wave.render(&src, 1.0, (0, 0)).is_none());
     }
 
     #[test]
-    fn samples_are_clipped_to_eight_bits() {
-        assert_eq!(to_s8(0.0), 0);
-        assert_eq!(to_s8(1.0), 127);
-        assert_eq!(to_s8(-1.0), -127);
-        assert_eq!(to_s8(4.0), 127);
-        assert_eq!(to_s8(-4.0), -128);
-        assert_eq!(to_s8(0.5), 64);
+    fn mute_or_owner_change_discards_filter_tail_and_motor_ramp() {
+        let mut wave = Wave::new();
+        let mut src = [[0.2; 2]; SOURCE_FRAMES];
+        assert!(wave.render(&src, 1.0, (65535, 0)).is_some());
+        wave.reset();
+        src.fill([0.0; 2]);
+        assert!(wave.render(&src, 1.0, (0, 0)).is_none());
+        src.fill([0.0, 0.2]);
+        let pcm = wave.render(&src, 1.0, (0, 0)).unwrap();
+        assert!(pcm.iter().all(|f| f[0] == 0));
+        assert_eq!(pcm.last().unwrap()[1], 26);
     }
 
     #[test]
-    fn rumble_eases_in_and_out_and_puts_each_motor_on_its_side() {
-        let mut s = RumbleSynth::new();
-        assert!(!s.sounding());
-        let first = s.next(65_535, 0);
-        assert!(first[0].abs() < 0.2, "no click at the start: {first:?}");
-        let mut peak = [0f32; 2];
-        for _ in 0..300 {
-            let f = s.next(65_535, 0);
-            peak = [peak[0].max(f[0].abs()), peak[1].max(f[1].abs())];
-        }
-        assert!(
-            peak[0] > 0.6 && peak[0] <= RUMBLE_MIX + 1e-3,
-            "heavy motor on the left: {peak:?}"
-        );
-        assert_eq!(peak[1], 0.0, "nothing on the right");
-        for _ in 0..3_000 {
-            s.next(0, 0);
-        }
-        assert!(!s.sounding(), "it stops once the motors do");
+    fn state_sequence_preserves_hardware_rumble_until_the_stream_takes_over() {
+        let mut r = [0u8; 78];
+        r[0] = 0x31;
+        r[3] = 0x0e;
+        r[41] = 4;
+        r[5] = 32;
+        sequence_state(&mut r, 15);
+        assert_eq!((r[1], r[3], r[5], r[41]), (240, 14, 32, 4));
+        let crc = super::super::playstation::crc32(&[&[0xA2], &r[..74]]);
+        assert_eq!(&r[74..], &crc.to_le_bytes());
+        for_audio_haptics(&mut r, 16);
+        assert_eq!((r[1], r[3], r[5], r[41]), (0, 12, 0, 0));
     }
 
     #[test]

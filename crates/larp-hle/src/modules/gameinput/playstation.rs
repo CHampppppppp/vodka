@@ -1471,6 +1471,93 @@ mod host {
         *RATE
     }
 
+    /// A partial state write must not be mistaken for a successful stop.
+    /// Coalesce updates during the backoff and retry only the latest state.
+    #[derive(Default)]
+    struct StateRetry(Option<Instant>);
+
+    impl StateRetry {
+        fn due(&self, now: Instant, changed: bool) -> bool {
+            self.0.map_or(changed, |at| now >= at)
+        }
+
+        fn record(&mut self, now: Instant, written: bool) {
+            self.0 = (!written).then(|| now + Duration::from_millis(50));
+        }
+    }
+
+    #[test]
+    fn a_truncated_stop_is_retried_even_if_the_latest_state_is_unchanged() {
+        let now = Instant::now();
+        let mut retry = StateRetry::default();
+        assert!(retry.due(now, true));
+        retry.record(now, complete(&[0x31], 77));
+        assert!(!retry.due(now + Duration::from_millis(49), true));
+        let next = now + Duration::from_millis(50);
+        assert!(retry.due(next, false));
+        retry.record(next, complete(&[0x31], 78));
+        assert!(!retry.due(next, false));
+    }
+
+    /// Stay under the same write lock for the padded retry. Reuse the
+    /// sealed report, sequence and frame counter, including for a one-shot.
+    fn send_audio(
+        out: &[u8],
+        len: usize,
+        short: &mut bool,
+        valid: impl FnOnce() -> bool,
+        mut send: impl FnMut(&[u8]) -> Result<(), u32>,
+    ) -> Result<Option<usize>, u32> {
+        match send(&out[..len]) {
+            Err(ERROR_INVALID_USER_BUFFER | ERROR_INVALID_PARAMETER)
+                if *short && out[0] == 0x32 && len < out.len() =>
+            {
+                *short = false;
+                if !valid() {
+                    return Ok(None);
+                }
+                send(out)?;
+                Ok(Some(out.len()))
+            }
+            result => result.map(|()| Some(len)),
+        }
+    }
+
+    #[test]
+    fn short_write_refusal_reuses_the_packet_unless_the_owner_or_feedback_changed() {
+        let mut out = [0u8; 547];
+        out[0] = 0x32;
+        out[1] = 0xf0;
+        out[7] = 254;
+        out[10] = 45;
+        for live in [true, false] {
+            let mut short = true;
+            let mut lengths = Vec::new();
+            let result = send_audio(
+                &out,
+                142,
+                &mut short,
+                || live,
+                |data| {
+                    assert_eq!(&data[..142], &out[..142]);
+                    lengths.push(data.len());
+                    if data.len() == 142 {
+                        Err(ERROR_INVALID_PARAMETER)
+                    } else {
+                        Ok(())
+                    }
+                },
+            );
+            assert_eq!(result, Ok(live.then_some(547)));
+            assert!(!short);
+            assert_eq!(lengths, if live { vec![142, 547] } else { vec![142] });
+        }
+    }
+
+    const HARDWARE: u8 = 0;
+    const STREAM: u8 = 1;
+    const RESTORE: u8 = 2;
+
     /// What a Bluetooth DualSense's reader and its haptics writer
     /// ([`bt_haptics_writer`]) share.
     struct BtShared {
@@ -1479,8 +1566,11 @@ mod host {
         /// VODKA: held by both threads from taking a sequence number until
         /// the report that carries it went out (see [`BtShared::turn`]).
         writing: std::sync::Mutex<()>,
-        /// The motor speeds the title wants, low in the high half.
-        rumble: std::sync::atomic::AtomicU32,
+        /// Keep the feedback generation along with the two motor levels.
+        rumble: AtomicU64,
+        /// The writer enters STREAM after a successful state report. On
+        /// RESTORE the reader must resend even a held, unchanged motor.
+        mode: std::sync::atomic::AtomicU8,
         stop: std::sync::atomic::AtomicBool,
         /// This connection's id for the stream (`haptics::bt_plays`).
         id: u64,
@@ -1503,6 +1593,7 @@ mod host {
                 seq: Default::default(),
                 writing: std::sync::Mutex::new(()),
                 rumble: Default::default(),
+                mode: Default::default(),
                 stop: Default::default(),
                 id,
                 born: Instant::now(),
@@ -1515,6 +1606,39 @@ mod host {
         /// Whether the stream may play on this connection now.
         fn streams(&self) -> bool {
             self.ready.load(Ordering::Acquire) && !self.gave_up.load(Ordering::Acquire)
+        }
+
+        fn playing(&self) -> bool {
+            self.mode.load(Ordering::Acquire) == STREAM
+        }
+
+        fn hand_back(&self) {
+            let _ =
+                self.mode
+                    .compare_exchange(STREAM, RESTORE, Ordering::AcqRel, Ordering::Acquire);
+        }
+
+        fn restored(&self) {
+            let _ =
+                self.mode
+                    .compare_exchange(RESTORE, HARDWARE, Ordering::AcqRel, Ordering::Acquire);
+        }
+
+        /// Called with the write turn held. Stop emulation before the first
+        /// packet without issuing any trigger, light bar or speaker command.
+        fn start(&self, output: &mut [u8], send: impl FnOnce(&[u8]) -> bool) -> bool {
+            if self.playing() {
+                return true;
+            }
+            output.fill(0);
+            output[0] = 0x31;
+            output[2] = 0x10;
+            super::super::bt_haptics::for_audio_haptics(output, self.next_seq());
+            if !send(output) {
+                return false;
+            }
+            self.mode.store(STREAM, Ordering::Release);
+            true
         }
 
         fn next_seq(&self) -> u8 {
@@ -1668,6 +1792,31 @@ mod host {
         }
     }
 
+    #[test]
+    fn demand_driven_handoff_does_not_lose_a_held_motor_or_claim_on_failure() {
+        let shared = BtShared::new(1);
+        let mut buf = [0xff; 547];
+        assert!(!shared.start(&mut buf, |_| false));
+        assert!(!shared.playing());
+        assert!(shared.start(&mut buf, |r| {
+            assert_eq!(&r[..7], &[0x31, 0x10, 0x10, 0, 0, 0, 0]);
+            assert!(r[78..].iter().all(|&v| v == 0));
+            true
+        }));
+        assert!(shared.start(&mut buf, |_| panic!("duplicate mode change")));
+        shared.hand_back();
+        shared.hand_back();
+        assert_eq!(shared.mode.load(Ordering::Acquire), RESTORE);
+        shared.restored();
+        assert_eq!(shared.mode.load(Ordering::Acquire), HARDWARE);
+        assert!(shared.start(&mut buf, |_| true));
+        shared.restored();
+        assert!(
+            shared.playing(),
+            "old acknowledgement cannot steal the new stream"
+        );
+    }
+
     /// Streams the title's haptic sounds, and its rumble on the actuators, to
     /// a DualSense on Bluetooth as reports `0x32` (`super::super::bt_haptics`),
     /// one every 21.33 ms while there is something to play, until the reader
@@ -1681,11 +1830,9 @@ mod host {
             return;
         }
         haptics::bt_attach();
-        let mut source = vec![[0f32; 2]; bt::SOURCE_FRAMES];
-        let mut decimator = bt::Decimator::new();
-        let mut synth = bt::RumbleSynth::new();
-        let mut mixed = [[0f32; 2]; bt::REPORT_FRAMES];
-        let mut frames = [[0i8; 2]; bt::REPORT_FRAMES];
+        let mut source = [[0f32; 2]; bt::SOURCE_FRAMES];
+        let mut wave = bt::Wave::new();
+        let mut generation = super::super::Feedback::current();
         let mut out = vec![0u8; output_len.max(bt::REPORT_LEN)];
         // VODKA: `LARP_DS_BT_SHORT=1` writes each 0x32 at its own 142 bytes
         // instead of padded to the longest output report (547 over
@@ -1694,8 +1841,6 @@ mod host {
         let mut short = super::env_flag("LARP_DS_BT_SHORT");
         let period = Duration::from_nanos(bt::PERIOD_NS);
         let mut next = Instant::now();
-        // Reports since the last sound: the stream starts paused.
-        let mut quiet = bt::TAIL_REPORTS;
         let mut counter = 0u8;
         let (mut sent, mut failed) = (0u64, 0u64);
         let mut announced = false;
@@ -1728,46 +1873,68 @@ mod host {
                 }
                 window = StreamStats::new(Instant::now());
             }
-            if !shared.streams() || !haptics::bt_plays(shared.id) {
-                // The reader sends the rumble in its own reports meanwhile.
-                quiet = bt::TAIL_REPORTS;
-                synth = bt::RumbleSynth::new();
+            let feedback = super::super::Feedback::current();
+            if feedback != generation {
+                generation = feedback;
+                wave.reset();
+            }
+            if shared.gave_up.load(Ordering::Acquire) {
+                break;
+            }
+            if !shared.streams() || !haptics::bt_plays(shared.id) || !feedback.enabled() {
+                shared.hand_back();
+                wave.reset();
                 continue;
             }
-            let got = haptics::bt_take(&mut source);
+            let got = haptics::bt_take(shared.id, &mut source);
             source[got..].fill([0.0; 2]);
-            let gain = haptics::bt_gain();
-            let rumble = shared.rumble.load(Ordering::Relaxed);
-            let (low, high) = ((rumble >> 16) as u16, rumble as u16);
-            let mut at = 0;
-            for frame in &source {
-                let shaped = [frame[0] * gain, frame[1] * gain];
-                if let Some([left, right]) = decimator.push(shaped) {
-                    let [heavy, light] = synth.next(low, high);
-                    mixed[at] = [bt::soft_clip(left + heavy), bt::soft_clip(right + light)];
-                    at += 1;
-                }
-            }
-            debug_assert_eq!(at, bt::REPORT_FRAMES);
-            if bt::audible(&mixed) || synth.sounding() {
-                quiet = 0;
-            } else if quiet < bt::TAIL_REPORTS {
-                quiet += 1;
-            } else {
+            let motors = Motors(shared.rumble.load(Ordering::Acquire)).speeds();
+            let Some(frames) = wave.render(&source, haptics::bt_gain(), motors) else {
+                shared.hand_back();
                 continue;
-            }
-            for (f, m) in frames.iter_mut().zip(&mixed) {
-                *f = [bt::to_s8(m[0]), bt::to_s8(m[1])];
-            }
+            };
             let asked = Instant::now();
             let turn = shared.turn();
             let waited = asked.elapsed();
+            // The reader can withdraw this connection while we wait.
+            if shared.stop.load(Ordering::Acquire)
+                || RELEASING.load(Ordering::Acquire)
+                || !shared.streams()
+                || !haptics::bt_plays(shared.id)
+                || !feedback.allows()
+            {
+                shared.hand_back();
+                wave.reset();
+                continue;
+            }
+            if !shared.start(&mut out, |state| write(handle, event, state)) {
+                failed += 1;
+                shared.gave_up.store(true, Ordering::Release);
+                break;
+            }
+            if !feedback.allows() || !shared.streams() || !haptics::bt_plays(shared.id) {
+                shared.hand_back();
+                wave.reset();
+                continue;
+            }
             let report = bt::report(shared.next_seq(), counter, &frames);
             counter = counter.wrapping_add(bt::BLOCKS as u8);
             out[..bt::REPORT_LEN].copy_from_slice(&report);
             let len = if short { bt::REPORT_LEN } else { out.len() };
             let started = Instant::now();
-            let result = write_or_error(handle, event, &out[..len]);
+            let result = send_audio(
+                &out,
+                len,
+                &mut short,
+                || {
+                    !shared.stop.load(Ordering::Acquire)
+                        && !RELEASING.load(Ordering::Acquire)
+                        && shared.streams()
+                        && haptics::bt_plays(shared.id)
+                        && feedback.allows()
+                },
+                |packet| write_or_error(handle, event, packet),
+            );
             let took = started.elapsed();
             shared.wrote();
             drop(turn);
@@ -1777,7 +1944,11 @@ mod host {
             // half a period before the next report all the same.
             next = next.max(Instant::now() + period / 2);
             match result {
-                Ok(()) => {
+                Ok(None) => {
+                    shared.hand_back();
+                    wave.reset();
+                }
+                Ok(Some(len)) => {
                     sent += 1;
                     if !announced {
                         announced = true;
@@ -1787,22 +1958,18 @@ mod host {
                         );
                     }
                 }
-                Err(error)
-                    if short
-                        && matches!(error, ERROR_INVALID_USER_BUFFER | ERROR_INVALID_PARAMETER) =>
-                {
-                    // The driver wants the longest report's length: pad again.
-                    short = false;
+                Err(error) => {
                     failed += 1;
-                    tracing::info!(
+                    tracing::warn!(
                         error,
-                        padded = out.len(),
-                        "haptics: the pad's driver refused a 142-byte 0x32 (LARP_DS_BT_SHORT); padding it again"
+                        "DualSense Bluetooth stream failed, restoring HID rumble"
                     );
+                    shared.gave_up.store(true, Ordering::Release);
+                    break;
                 }
-                Err(_) => failed += 1,
             }
         }
+        shared.hand_back();
         haptics::bt_detach(shared.id);
         // SAFETY: ours, and no write uses it any more.
         unsafe { CloseHandle(event) };
@@ -2183,6 +2350,28 @@ mod host {
         write_or_error(handle, event, report).is_ok()
     }
 
+    // The collection length can include Windows padding. A successful
+    // overlapped write still has to include the actual packet's CRC.
+    fn complete(report: &[u8], bytes: u32) -> bool {
+        match report.first() {
+            Some(0x31) => bytes >= 78,
+            Some(0x32) => bytes as usize >= super::super::bt_haptics::REPORT_LEN,
+            Some(0x39) => bytes >= 547,
+            _ => true,
+        }
+    }
+
+    #[test]
+    fn a_write_may_omit_only_the_collection_padding() {
+        for (id, n) in [(0x31, 78), (0x32, 142), (0x39, 547)] {
+            let mut report = [0; 547];
+            report[0] = id;
+            assert!(!complete(&report, n - 1));
+            assert!(complete(&report, n));
+            assert!(complete(&report, 547));
+        }
+    }
+
     /// [`write`], with the Win32 error when the report did not go out:
     /// `WriteFile`'s own when the driver refused it at once, `WAIT_TIMEOUT`
     /// when it waited [`WRITE_MS`], or the write's when it failed later.
@@ -2211,7 +2400,11 @@ mod host {
         }
         // SAFETY: the write started above.
         if unsafe { GetOverlappedResultEx(handle, &overlapped, &mut put, WRITE_MS, 0) } != 0 {
-            return Ok(());
+            return if complete(report, put) {
+                Ok(())
+            } else {
+                Err(windows_sys::Win32::Foundation::ERROR_WRITE_FAULT)
+            };
         }
         // SAFETY: plain query, right after the wait.
         let error = unsafe { GetLastError() };
@@ -2413,7 +2606,7 @@ mod host {
         let mut headphones = false;
         let wired_dualsense = kind == Sony::DualSense && !bluetooth;
         let _speaker = wired_dualsense.then(super::super::haptics::speaker_reader);
-        let mut write_failed = false;
+        let mut retry = StateRetry::default();
         // A DualSense on Bluetooth gets the haptic sounds as reports of their
         // own (no audio endpoint there), with the rumble mixed in.
         let bt = (kind == Sony::DualSense
@@ -2423,7 +2616,7 @@ mod host {
             && super::super::haptics::is_hooked()
             // VODKA: `LARP_DS_BT_HAPTICS=0` leaves the pad on its own rumble.
             && super::super::haptics::bt_allowed())
-        .then(|| std::sync::Arc::new(BtShared::new(super::super::haptics::bt_id())));
+        .then(|| std::sync::Arc::new(BtShared::new(id)));
         let bt_thread = bt.as_ref().and_then(|shared| {
             let (shared, raw, len) = (shared.clone(), handle as usize, reports.output);
             std::thread::Builder::new()
@@ -2438,16 +2631,17 @@ mod host {
         let mut input = InputWatch::new(Instant::now());
         // VODKA: the link's check, until it decided (BtShared::ready).
         let mut link = bt.as_ref().map(|_| super::LinkCheck::new());
-        // Whether the pad's reports leave the actuators to the stream now
-        // (VODKA: only once the link passed its check, and while it keeps up).
-        let audio = || {
-            bt.as_deref()
-                .filter(|s| s.streams() && super::super::haptics::bt_plays(s.id))
-        };
-        let mut sent_audio = false;
+        let audio = || bt.as_deref().filter(|s| s.playing());
         // Clear any leftover adaptive-trigger resistance from a previous
         // session before the title sets new effects (#1285).
-        release_adaptive_triggers(handle, wrote, kind, bluetooth, reports.output, audio());
+        release_adaptive_triggers(
+            handle,
+            wrote,
+            kind,
+            bluetooth,
+            reports.output,
+            bt.as_deref(),
+        );
         let why = 'pad: loop {
             if RELEASING.load(Ordering::Acquire) {
                 break 'pad "exiting";
@@ -2470,9 +2664,7 @@ mod host {
             let need_lightbar = lightbar.is_some() && lightbar != sent_lightbar;
             let streaming = audio();
             if let Some(shared) = &bt {
-                shared
-                    .rumble
-                    .store((u32::from(wanted.0) << 16) | u32::from(wanted.1), Ordering::Relaxed);
+                shared.rumble.store(request.0, Ordering::Release);
             }
             // While a stream plays the rumble (USB audio haptics, #1909, or
             // the Bluetooth stream, #3351), a new speed needs no report.
@@ -2484,13 +2676,17 @@ mod host {
                 AudioPath::Jack
             };
             let need_path = wanted_path != sent_path;
-            let need_report = (need_rumble
-                || wanted_triggers != sent_triggers
-                || need_lightbar
-                || need_mode_switch
-                || streaming.is_some() != sent_audio
-                || need_path)
-                && reports.output > 0
+            let need_report = retry.due(
+                Instant::now(),
+                need_rumble
+                    || wanted_triggers != sent_triggers
+                    || need_lightbar
+                    || need_mode_switch
+                    || bt
+                        .as_ref()
+                        .is_some_and(|s| s.mode.load(Ordering::Acquire) == RESTORE)
+                    || need_path,
+            ) && reports.output > 0
                 && !wrote.is_null();
             // VODKA: over Bluetooth, the turn with the haptics writer first
             // (BtShared::try_turn). Without it within TURN_WAIT the report
@@ -2508,9 +2704,6 @@ mod host {
             };
             if need_report && !matches!(turn, Some(None)) {
                 let outgoing_triggers = resolve_trigger_transition(sent_triggers, wanted_triggers);
-                sent = if usb_haptics { (0, 0) } else { wanted };
-                sent_triggers = wanted_triggers;
-                sent_lightbar = lightbar;
                 if need_mode_switch {
                     // VODKA: says which path owns the actuators, for hardware
                     // checks (the F10 menu has no DualSense rows to show it).
@@ -2526,8 +2719,8 @@ mod host {
                         }
                     );
                 }
-                sent_audio_haptics = usb_haptics;
-                sent_audio = streaming.is_some();
+                // A stream may have started while this reader waited for its turn.
+                let streaming = audio();
                 let mut report = super::rumble_report_with_options(
                     kind,
                     bluetooth,
@@ -2539,14 +2732,13 @@ mod host {
                         lightbar,
                         // Either stream owns the actuators: no rumble bits at
                         // all, LARP_DS_RUMBLE_V2's valid_flag2 0x04 included
-                        // (`for_audio_haptics` clears only valid_flag0's).
+                        // (the stream clears both rumble selectors).
                         audio_haptics_active: usb_haptics || streaming.is_some(),
                         rumble_v2,
                     },
                 );
                 if need_path {
                     with_audio_path(&mut report, kind, bluetooth, wanted_path);
-                    sent_path = wanted_path;
                     tracing::info!(
                         speaker = wanted_path == AudioPath::Speaker,
                         headphones,
@@ -2561,8 +2753,13 @@ mod host {
                 let went = if let Some(shared) = bt.as_deref() {
                     if streaming.is_some() {
                         super::super::bt_haptics::for_audio_haptics(&mut report, shared.next_seq());
+                    } else {
+                        super::super::bt_haptics::sequence_state(&mut report, shared.next_seq());
                     }
                     let went = write(handle, wrote, &report);
+                    if went && streaming.is_none() {
+                        shared.restored();
+                    }
                     shared.wrote();
                     went
                 } else {
@@ -2572,8 +2769,15 @@ mod host {
                 if bluetooth {
                     input.wrote(writing.elapsed());
                 }
-                if !went && !write_failed && !RELEASING.load(Ordering::Acquire) {
-                    write_failed = true;
+                let first_failure = retry.0.is_none();
+                retry.record(Instant::now(), went);
+                if went {
+                    sent = if usb_haptics { (0, 0) } else { wanted };
+                    sent_triggers = wanted_triggers;
+                    sent_lightbar = lightbar;
+                    sent_audio_haptics = usb_haptics;
+                    sent_path = wanted_path;
+                } else if first_failure && !RELEASING.load(Ordering::Acquire) {
                     tracing::info!(
                         pad = kind.name(),
                         bluetooth,
@@ -2781,14 +2985,13 @@ mod host {
         }
         // The haptics writer stops before the last reports, and before the
         // handle it writes to closes.
-        let streamed = audio().is_some();
         if let Some(shared) = &bt {
             shared.stop.store(true, Ordering::Release);
         }
         if let Some(thread) = bt_thread {
             let _ = thread.join();
         }
-        let last_audio = bt.as_deref().filter(|_| streamed);
+        let last_audio = bt.as_deref();
         if RELEASING.load(Ordering::Acquire) {
             if let Some(pad) = lock().iter_mut().find(|pad| pad.id == id) {
                 pad.releasing = true;

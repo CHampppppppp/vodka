@@ -32,6 +32,7 @@ use super::xgameruntime::{HRESULT, S_OK};
 use crate::{HleExport, HleModule};
 
 mod bt_haptics;
+mod bt_mix;
 mod feedback;
 mod haptics;
 pub(crate) mod menumouse;
@@ -1034,6 +1035,23 @@ impl AutoHid {
     }
 }
 
+#[cfg(any(windows, test))]
+fn first_hid(targets: &[MotorTarget]) -> Option<u64> {
+    targets.iter().find_map(|target| match *target {
+        MotorTarget::Hid(id) => Some(id),
+        MotorTarget::Host(_) => None,
+    })
+}
+
+#[test]
+fn bluetooth_follows_the_first_hid_and_yields_to_host_only_input() {
+    use MotorTarget::{Hid, Host};
+    assert_eq!(first_hid(&[Hid(0), Hid(7)]), Some(0));
+    assert_eq!(first_hid(&[Host(1), Hid(7), Hid(0)]), Some(7));
+    assert_eq!(first_hid(&[Host(1)]), None);
+    assert_eq!(first_hid(&[]), None);
+}
+
 /// The output thread stops every departed target before starting any
 /// replacement, even when the title has not submitted a new request.
 fn motor_updates(
@@ -1834,6 +1852,12 @@ impl Hub {
             return;
         }
         let current = changed.as_ref().unwrap_or(previous);
+        #[cfg(windows)]
+        if changed.is_some() {
+            // The HID connection IDs are also used by Bluetooth writers.
+            // A virtual host taking over in Auto withdraws physical HD.
+            haptics::bt_select(first_hid(current));
+        }
         let mut rumbler = lock(&self.rumbler);
         motor_updates(previous, current, send.then_some(wanted), |target, output| match target {
             MotorTarget::Host(slot) => rumbler(slot, output),
