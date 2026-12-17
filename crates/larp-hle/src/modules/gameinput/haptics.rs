@@ -32,24 +32,26 @@
 //! (`0x144de7250`) returns group 0, the main mix, for route 6; before it
 //! is even asked, the voice path (`0x144de6730`) rewrites route 6 to 2
 //! because the manager says it has no pad speaker. So those sounds play on
-//! the TV. To get the PS5's behaviour we make that group
+//! the TV. To get the PS5's behaviour we make that group, mono
 //! (by the title's own group constructor, right after `PadHaptics`,
 //! as the PS5 build does), keep route 6 in the voice path instead of the
-//! rewrite to 2, let route 6 take the voice path's ordinary send (its own
-//! branch there makes none), point route 6 of the switch's jump table at it,
-//! and play its frames on channels 1 and 2. Route 6 goes to `Pad` only while
+//! rewrite to 2, give route 6's own branch there the PS5's send (one send
+//! to `Pad`, channel 0, at twice the voice's gain, with no pan: PS5
+//! `0x1c5eb97`, by the title's single-channel send `0x144de7800`), point
+//! route 6 of the switch's jump table at it, and play its frames on
+//! channels 1 and 2. Route 6 goes to `Pad` only while
 //! the controller's endpoint is playing; otherwise (no USB pad, haptics off,
 //! `LARP_DS_SPEAKER=0`) it returns 0 as the Xbox build does, and those sounds
 //! stay on the TV. `LARP_DS_SPEAKER_GAIN_DB` sets the speaker's gain (default
 //! 0 dB).
 //!
-//! The title plays every route 6 sound on the front centre alone (it sets
-//! the voice's speaker mask to 0x10 at `0x141481846`). With stereo output
-//! its panner folds the centre into left and right; with 5.1 and 7.1 it
-//! leaves it on channel 5 (index 4), and the mixer drops the channels a
-//! group does not have. So our group has six channels and [`take`] does the
-//! fold: with two, those sounds were silent whenever the title chose a
-//! surround layout for Windows' default output.
+//! The send has no pan, so the Windows output layout plays no part: the
+//! title's ordinary send pans by the voice's speaker mask (route 6 is on the
+//! front centre alone, 0x10 at `0x141481846`), which on stereo output folds
+//! it into left and right at 0.707 each, about 9 dB below the PS5's level,
+//! and on 5.1 and 7.1 leaves it on a channel a two-channel group lacks.
+//! The PS5 clamps the group's frame to -1..1 at its pad port; our players
+//! clamp after the speaker gain.
 //!
 //! Gain: the title's audio settings give haptics +14 dB on PC with a PS5
 //! controller (`Haptics_PC_With_PS5_Controller_Gain`, our case: Windows
@@ -147,13 +149,21 @@ const ROUTE_REWRITE_BYTES: [u8; 10] = [0xbf, 0x02, 0x00, 0x00, 0x00, 0xe9, 0xdf,
 /// Where the rewrite's jump goes on.
 const ROUTE_REWRITE_NEXT: usize = 0x4de_67b8;
 /// After the lookup, the voice path sends route 6 to a branch of its own
-/// (`cmp ebp, 6; je 0x144de6fbc` here) that makes no send unless the voice
-/// has a flag (`+0x5cc` & 0x10), where the PS5 build sends it like any other
-/// route. Route 6 only gets this far while the pad speaker plays (otherwise
-/// the rewrite above has made it 2), so the `je` becomes a 6-byte `nop`.
+/// (`cmp ebp, 6; je 0x144de6fbc` here), which on the Xbox build makes only
+/// the haptics send of a flagged voice (`+0x5cc` & 0x10). The PS5 build's
+/// branch first sends the voice to `Pad`. Route 6 only gets this far while
+/// the pad speaker plays (otherwise the rewrite above has made it 2), so the
+/// `je` goes to [`pad_send_stub`], which makes that send and goes on to the
+/// branch. There `xmm6` holds the voice's gain, `rdi` its sends, and the
+/// stack is 16-byte aligned; the branch reads only callee-saved registers
+/// and the stack.
 const ROUTE6_BRANCH: usize = 0x4de_6bc0;
 const ROUTE6_BRANCH_BYTES: [u8; 6] = [0x0f, 0x84, 0xf6, 0x03, 0x00, 0x00];
-const NOP6: [u8; 6] = [0x66, 0x0f, 0x1f, 0x44, 0x00, 0x00];
+const ROUTE6_BLOCK: usize = 0x4de_6fbc;
+/// The title's single-channel send: group (ecx), gain (xmm1), the voice's
+/// sends (r8), the channel (r9d). It puts the gain on that channel alone.
+const SEND_ONE: usize = 0x4de_7800;
+const SEND_ONE_PROLOGUE: [u8; 7] = [0x48, 0x83, 0xec, 0x48, 0x83, 0xf9, 0xff];
 /// The PS5's haptics layers (`LARP_HAPTICS_PS5_LAYERS`, default on). Each
 /// frame the category update (`0x14043b7d0`) sets the global audio variable
 /// `0x78271aca` (`GlobalVariableList`) to 1.0 when the manager says pad
@@ -207,12 +217,11 @@ const SOUND_OF_HANDLE_PROLOGUE: [u8; 5] = [0x44, 0x0f, 0xb6, 0x41, 0x06];
 const SOUND_STOP: usize = 0x95_19a0;
 const SOUND_STOP_PROLOGUE: [u8; 6] = [0x41, 0x56, 0x56, 0x57, 0x55, 0x53];
 const SOUND_STOP_HASH: u32 = 0x7585_d45d;
-/// The `Pad` group's channels, in the order of the panner's gains: front
-/// left and right, side left and right, centre, LFE. (The title makes groups
-/// of six with the same arguments, `ScoreDSP` at `0x145cb2b95`.)
-const PAD_CHANNELS: u32 = 6;
-/// The centre's index among them, and the gain at which the title's panner
-/// folds it into left and right for stereo output (`0x144dad8e6`).
+/// The `Pad` group's channels: one, as on the PS5 (`0x2ddb4c0`).
+const PAD_CHANNELS: u32 = 1;
+/// A group of six's centre index (front left and right, side left and
+/// right, centre, LFE), and the gain at which the title's panner folds it
+/// into left and right for stereo output (`0x144dad8e6`).
 const CENTRE: usize = 4;
 const CENTRE_FOLD: f32 = 0.707;
 /// The title's output layout (u32), for the log: 0 stereo, 3 5.1, 10 7.1.4
@@ -1174,6 +1183,27 @@ fn radio_stub(at: usize, flag: usize, back: usize) -> Option<[u8; 44]> {
     Some(c)
 }
 
+/// The stub route 6's branch jumps to, at `at`: the PS5's send of the voice
+/// to `Pad` (`send(id, 2 * gain, sends, 0)`, the id read from `pad_id`,
+/// none while it is 0), then a jump to the branch (`back`).
+fn pad_send_stub(pad_id: usize, send: usize, back: usize) -> [u8; 60] {
+    let mut c = [0u8; 60];
+    // 0: mov rax, pad_id; 10: mov ecx, [rax]; 12: test ecx, ecx; 14: jz 46
+    c[0..2].copy_from_slice(&[0x48, 0xb8]);
+    c[2..10].copy_from_slice(&(pad_id as u64).to_le_bytes());
+    c[10..16].copy_from_slice(&[0x8b, 0x08, 0x85, 0xc9, 0x74, 46 - 16]);
+    // 16: vaddss xmm1, xmm6, xmm6; 20: mov r8, rdi; 23: xor r9d, r9d
+    c[16..26].copy_from_slice(&[0xc5, 0xca, 0x58, 0xce, 0x49, 0x89, 0xf8, 0x45, 0x31, 0xc9]);
+    // 26: sub rsp, 0x20; 30: mov rax, send; 40: call rax; 42: add rsp, 0x20
+    c[26..32].copy_from_slice(&[0x48, 0x83, 0xec, 0x20, 0x48, 0xb8]);
+    c[32..40].copy_from_slice(&(send as u64).to_le_bytes());
+    c[40..46].copy_from_slice(&[0xff, 0xd0, 0x48, 0x83, 0xc4, 0x20]);
+    // 46: jmp [rip+0]; dq back
+    c[46..48].copy_from_slice(&[0xff, 0x25]);
+    c[52..60].copy_from_slice(&(back as u64).to_le_bytes());
+    c
+}
+
 /// Route 6 of the title's route switch, in place of its `return 0`: the
 /// `Pad` group while the controller plays it, else 0 as before. Reached by
 /// the switch's `jmp` with the caller's return address on the stack, so it
@@ -1837,6 +1867,7 @@ unsafe fn hook_pad_speaker(base: usize, size: usize) -> bool {
     if !in_image(PAD_HAPTICS_TAIL, 5)
         || !in_image(ROUTE_REWRITE, ROUTE_REWRITE_BYTES.len())
         || !in_image(ROUTE6_BRANCH, ROUTE6_BRANCH_BYTES.len())
+        || !in_image(SEND_ONE, SEND_ONE_PROLOGUE.len())
         || !in_image(RADIO_GROUP_STORE, RADIO_GROUP_STORE_BYTES.len())
         || !in_image(RADIO_UPDATE, RADIO_UPDATE_PROLOGUE.len())
         || !in_image(SOUND_OF_HANDLE, SOUND_OF_HANDLE_PROLOGUE.len())
@@ -1860,6 +1891,7 @@ unsafe fn hook_pad_speaker(base: usize, size: usize) -> bool {
     if bytes(PAD_HAPTICS_TAIL, 5) != PAD_HAPTICS_TAIL_BYTES
         || bytes(ROUTE_REWRITE, ROUTE_REWRITE_BYTES.len()) != ROUTE_REWRITE_BYTES
         || bytes(ROUTE6_BRANCH, ROUTE6_BRANCH_BYTES.len()) != ROUTE6_BRANCH_BYTES
+        || bytes(SEND_ONE, SEND_ONE_PROLOGUE.len()) != SEND_ONE_PROLOGUE
         || bytes(RADIO_GROUP_STORE, RADIO_GROUP_STORE_BYTES.len()) != RADIO_GROUP_STORE_BYTES
         || bytes(RADIO_UPDATE, RADIO_UPDATE_PROLOGUE.len()) != RADIO_UPDATE_PROLOGUE
         || bytes(SOUND_OF_HANDLE, SOUND_OF_HANDLE_PROLOGUE.len()) != SOUND_OF_HANDLE_PROLOGUE
@@ -1897,6 +1929,8 @@ unsafe fn hook_pad_speaker(base: usize, size: usize) -> bool {
     // jump to ours.
     let update_trampoline = page + 160;
     let update_stub = page + 208;
+    // Then the stub of route 6's branch.
+    let send_stub = page + 240;
     let jump = |to: usize| -> [u8; 14] {
         let mut j = [0xff, 0x25, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
         j[6..].copy_from_slice(&(to as u64).to_le_bytes());
@@ -1912,6 +1946,9 @@ unsafe fn hook_pad_speaker(base: usize, size: usize) -> bool {
         return give_up();
     };
     let Some(update_rel) = rel(base + RADIO_UPDATE + 5, update_stub) else {
+        return give_up();
+    };
+    let Some(send_rel) = rel(base + ROUTE6_BRANCH + 6, send_stub) else {
         return give_up();
     };
     let (Some(radio), Some(radio_rel)) = (
@@ -1950,6 +1987,12 @@ unsafe fn hook_pad_speaker(base: usize, size: usize) -> bool {
         let ours =
             jump(radio_update as extern "system" fn(usize, usize, usize, usize) -> usize as usize);
         std::ptr::copy_nonoverlapping(ours.as_ptr(), update_stub as *mut u8, ours.len());
+        let send = pad_send_stub(
+            &raw const PAD_ID as usize,
+            base + SEND_ONE,
+            base + ROUTE6_BLOCK,
+        );
+        std::ptr::copy_nonoverlapping(send.as_ptr(), send_stub as *mut u8, send.len());
     }
     ROUTE_SLOT.store(slot, Ordering::Release);
     RADIO_SLOT.store(radio_flag, Ordering::Release);
@@ -1969,11 +2012,13 @@ unsafe fn hook_pad_speaker(base: usize, size: usize) -> bool {
     // SAFETY: sites checked above, in the mapped image, before the title runs.
     let mut rewrite = [0xe9, 0, 0, 0, 0];
     rewrite[1..].copy_from_slice(&rewrite_rel.to_le_bytes());
+    let mut branch = [0x0f, 0x84, 0, 0, 0, 0];
+    branch[2..].copy_from_slice(&send_rel.to_le_bytes());
     // SAFETY: as above.
     unsafe {
         write_image(base + PAD_HAPTICS_TAIL, &tail)
             && write_image(base + entry(ROUTE_SPEAKER), &route_rel.to_le_bytes())
-            && write_image(base + ROUTE6_BRANCH, &NOP6)
+            && write_image(base + ROUTE6_BRANCH, &branch)
             && write_image(base + ROUTE_REWRITE, &rewrite)
             && write_image(base + RADIO_GROUP_STORE, &radio_jump)
             && write_image(base + RADIO_UPDATE, &update_jump)
@@ -2829,9 +2874,29 @@ mod tests {
         let rel = i32::from_le_bytes(ROUTE6_BRANCH_BYTES[2..].try_into().unwrap());
         assert_eq!(
             (ROUTE6_BRANCH as i64 + 6 + i64::from(rel)) as usize,
-            0x4de_6fbc
+            ROUTE6_BLOCK
         );
-        assert_eq!(NOP6.len(), ROUTE6_BRANCH_BYTES.len());
+    }
+
+    #[test]
+    fn pad_send_stub_makes_the_ps5_send_then_goes_to_the_branch() {
+        let c = pad_send_stub(0x1122_3344_5566_7788, 0x1_44de_7800, 0x1_44de_6fbc);
+        // mov rax, &PAD_ID; mov ecx, [rax]; test ecx, ecx; jz to the jump
+        assert_eq!(&c[0..2], &[0x48, 0xb8]);
+        assert_eq!(u64::from_le_bytes(c[2..10].try_into().unwrap()), 0x1122_3344_5566_7788);
+        assert_eq!(&c[10..15], &[0x8b, 0x08, 0x85, 0xc9, 0x74]);
+        assert_eq!(16 + usize::from(c[15]), 46);
+        // twice the gain, the voice's sends, channel 0
+        assert_eq!(&c[16..26], &[0xc5, 0xca, 0x58, 0xce, 0x49, 0x89, 0xf8, 0x45, 0x31, 0xc9]);
+        // shadow space around an absolute call to the send
+        assert_eq!(&c[26..32], &[0x48, 0x83, 0xec, 0x20, 0x48, 0xb8]);
+        assert_eq!(u64::from_le_bytes(c[32..40].try_into().unwrap()), 0x1_44de_7800);
+        assert_eq!(&c[40..46], &[0xff, 0xd0, 0x48, 0x83, 0xc4, 0x20]);
+        // jmp [rip+0] to the branch
+        assert_eq!(&c[46..52], &[0xff, 0x25, 0, 0, 0, 0]);
+        assert_eq!(u64::from_le_bytes(c[52..60].try_into().unwrap()), 0x1_44de_6fbc);
+        // the page's other stubs end before it
+        assert!(208 + 14 <= 240 && 240 + c.len() <= 4096);
     }
 
     #[test]
