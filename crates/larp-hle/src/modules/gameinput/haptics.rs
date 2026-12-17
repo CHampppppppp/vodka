@@ -268,6 +268,9 @@ static PLAYING: AtomicBool = AtomicBool::new(false);
 /// and 2 to the pad's speaker; a pad left to SDL keeps them on the headphone
 /// jack, where the phone would be lost.
 static SPEAKER_READERS: AtomicUsize = AtomicUsize::new(0);
+/// A Bluetooth pad's writer can play the `Pad` group in its reports `0x39`
+/// ([`super::bt_speaker`]): route 6 goes to `Pad` while it can.
+static BT_SPEAKER: AtomicBool = AtomicBool::new(false);
 /// The `Pad` group we made (0: none yet), its index, and the manager it
 /// belongs to.
 static PAD_GROUP: AtomicUsize = AtomicUsize::new(0);
@@ -973,10 +976,48 @@ fn output_layout() -> Option<u32> {
 /// Whether the pad speaker plays the `Pad` group now.
 pub(super) fn speaker_live() -> bool {
     ACTIVE.load(Ordering::Relaxed)
-        && PLAYING.load(Ordering::Relaxed)
-        && SPEAKER_READERS.load(Ordering::Relaxed) != 0
         && SPEAKER.load(Ordering::Relaxed)
         && PAD_GROUP.load(Ordering::Acquire) != 0
+        && ((PLAYING.load(Ordering::Relaxed) && SPEAKER_READERS.load(Ordering::Relaxed) != 0)
+            || BT_SPEAKER.load(Ordering::Relaxed))
+}
+
+/// Whether a Bluetooth pad's writer can play the speaker now. Route 6 follows.
+pub(super) fn bt_speaker(on: bool) {
+    if BT_SPEAKER.swap(on, Ordering::AcqRel) != on {
+        refresh_route_six();
+    }
+}
+
+/// Whether the speaker plays over Bluetooth (`LARP_DS_BT_SPEAKER`, on unless `0`).
+pub(super) fn bt_speaker_allowed() -> bool {
+    static ALLOWED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        !std::env::var("LARP_DS_BT_SPEAKER").is_ok_and(|v| {
+            let v = v.trim();
+            v == "0" || v.eq_ignore_ascii_case("off") || v.eq_ignore_ascii_case("false")
+        })
+    });
+    *ALLOWED
+}
+
+/// Takes up to `out.len()` frames of the `Pad` group for a Bluetooth pad
+/// (after dropping all but the newest [`BACKLOG`]), as [`bt_take`] does the
+/// haptics.
+pub(super) fn bt_take_speaker(id: u64, out: &mut [[f32; 2]]) -> usize {
+    if !bt_plays(id) {
+        return 0;
+    }
+    let mut guard = lock_speaker();
+    let Some(ring) = guard.as_mut() else {
+        return 0;
+    };
+    ring.trim(BACKLOG);
+    ring.pop_into(out)
+}
+
+/// The speaker's gain (`LARP_DS_SPEAKER_GAIN_DB`, the F10 menu), linear.
+pub(super) fn speaker_gain() -> f32 {
+    f32::from_bits(SPK_GAIN.load(Ordering::Relaxed))
 }
 
 /// The HID reader has a wired DualSense open, and can send its channels 1 and

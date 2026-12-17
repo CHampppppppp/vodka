@@ -1585,6 +1585,11 @@ mod host {
         /// VODKA: this connection's link could not carry the stream (too
         /// slow at connect, or input stalled while it played).
         gave_up: std::sync::atomic::AtomicBool,
+        /// VODKA: the writer sends the speaker in reports `0x39`; the reader
+        /// then spaces its own ([`bt_speaker::OTHER_REPORT_GAP`]).
+        ///
+        /// [`bt_speaker::OTHER_REPORT_GAP`]: super::super::bt_speaker::OTHER_REPORT_GAP
+        speaker: std::sync::atomic::AtomicBool,
     }
 
     impl BtShared {
@@ -1600,6 +1605,7 @@ mod host {
                 wrote_at: Default::default(),
                 ready: Default::default(),
                 gave_up: Default::default(),
+                speaker: Default::default(),
             }
         }
 
@@ -1822,7 +1828,7 @@ mod host {
     /// one every 21.33 ms while there is something to play, until the reader
     /// stops it. `handle` stays open until then.
     fn bt_haptics_writer(handle: usize, output_len: usize, shared: std::sync::Arc<BtShared>) {
-        use super::super::{bt_haptics as bt, haptics};
+        use super::super::{bt_haptics as bt, bt_speaker, haptics};
         let handle = handle as HANDLE;
         // SAFETY: an unnamed manual-reset event; no security attributes.
         let event = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
@@ -1832,6 +1838,12 @@ mod host {
         haptics::bt_attach();
         let mut source = [[0f32; 2]; bt::SOURCE_FRAMES];
         let mut wave = bt::Wave::new();
+        // VODKA: the speaker, in reports 0x39 while it plays.
+        let mut speaker_source = [[0f32; 2]; bt::SOURCE_FRAMES];
+        let mut speaker = bt_speaker::Speaker::new();
+        let speaker_fits = output_len >= bt_speaker::REPORT_LEN;
+        let mut speaker_owned = false;
+        let mut speaker_announced = false;
         let mut generation = super::super::Feedback::current();
         let mut out = vec![0u8; output_len.max(bt::REPORT_LEN)];
         // VODKA: `LARP_DS_BT_SHORT=1` writes each 0x32 at its own 142 bytes
@@ -1881,6 +1893,19 @@ mod host {
             if shared.gave_up.load(Ordering::Acquire) {
                 break;
             }
+            // VODKA: route 6 goes to `Pad` while this pad can play it.
+            let can_speak = speaker_fits
+                && haptics::bt_speaker_allowed()
+                && shared.streams()
+                && haptics::bt_plays(shared.id);
+            if can_speak != speaker_owned {
+                speaker_owned = can_speak;
+                haptics::bt_speaker(can_speak);
+                if !can_speak {
+                    speaker.reset();
+                    shared.speaker.store(false, Ordering::Release);
+                }
+            }
             if !shared.streams() || !haptics::bt_plays(shared.id) || !feedback.enabled() {
                 shared.hand_back();
                 wave.reset();
@@ -1889,9 +1914,21 @@ mod host {
             let got = haptics::bt_take(shared.id, &mut source);
             source[got..].fill([0.0; 2]);
             let motors = Motors(shared.rumble.load(Ordering::Acquire)).speeds();
-            let Some(frames) = wave.render(&source, haptics::bt_gain(), motors) else {
-                shared.hand_back();
-                continue;
+            let opus = if speaker_owned {
+                let got = haptics::bt_take_speaker(shared.id, &mut speaker_source);
+                speaker_source[got..].fill([0.0; 2]);
+                speaker.encode(&speaker_source, haptics::speaker_gain()).copied()
+            } else {
+                None
+            };
+            shared.speaker.store(opus.is_some(), Ordering::Release);
+            let frames = match (wave.render(&source, haptics::bt_gain(), motors), opus) {
+                (Some(frames), _) => frames,
+                (None, Some(_)) => wave.motors_only(motors),
+                (None, None) => {
+                    shared.hand_back();
+                    continue;
+                }
             };
             let asked = Instant::now();
             let turn = shared.turn();
@@ -1917,12 +1954,28 @@ mod host {
                 wave.reset();
                 continue;
             }
+            if opus.is_some() && !speaker.routed {
+                // VODKA: the pad plays nothing until its audio goes to the speaker.
+                speaker.routed = write(handle, event, &bt_speaker::route_report(shared.next_seq(), out.len()));
+                tracing::info!(routed = speaker.routed, "DualSense speaker over Bluetooth: audio routed to the speaker");
+            }
+            let started = Instant::now();
+            let result = if let Some(opus) = opus.as_ref() {
+                let report = bt_speaker::report(shared.next_seq(), counter, &frames, Some(opus));
+                counter = counter.wrapping_add(bt::BLOCKS as u8);
+                out[..bt_speaker::REPORT_LEN].copy_from_slice(&report);
+                if !speaker_announced {
+                    speaker_announced = true;
+                    tracing::info!("DualSense speaker: streaming over Bluetooth (report 0x39, with the haptics)");
+                }
+                write_or_error(handle, event, &out[..bt_speaker::REPORT_LEN])
+                    .map(|()| Some(bt_speaker::REPORT_LEN))
+            } else {
             let report = bt::report(shared.next_seq(), counter, &frames);
             counter = counter.wrapping_add(bt::BLOCKS as u8);
             out[..bt::REPORT_LEN].copy_from_slice(&report);
             let len = if short { bt::REPORT_LEN } else { out.len() };
-            let started = Instant::now();
-            let result = send_audio(
+            send_audio(
                 &out,
                 len,
                 &mut short,
@@ -1934,7 +1987,8 @@ mod host {
                         && feedback.allows()
                 },
                 |packet| write_or_error(handle, event, packet),
-            );
+            )
+            };
             let took = started.elapsed();
             shared.wrote();
             drop(turn);
@@ -1970,6 +2024,10 @@ mod host {
             }
         }
         shared.hand_back();
+        if speaker_owned {
+            haptics::bt_speaker(false);
+        }
+        shared.speaker.store(false, Ordering::Release);
         haptics::bt_detach(shared.id);
         // SAFETY: ours, and no write uses it any more.
         unsafe { CloseHandle(event) };
@@ -2603,6 +2661,9 @@ mod host {
         // pad's own default, until a report selects the speaker; and whether
         // headphones are in it (from its input reports).
         let mut sent_path = AudioPath::Jack;
+        // VODKA: when this reader's last output report went out, for the
+        // gap the Bluetooth speaker needs (bt_speaker::OTHER_REPORT_GAP).
+        let mut reader_wrote = Instant::now();
         let mut headphones = false;
         let wired_dualsense = kind == Sony::DualSense && !bluetooth;
         let _speaker = wired_dualsense.then(super::super::haptics::speaker_reader);
@@ -2676,7 +2737,11 @@ mod host {
                 AudioPath::Jack
             };
             let need_path = wanted_path != sent_path;
-            let need_report = retry.due(
+            // VODKA: while the writer sends the speaker (0x39), the pad's
+            // other reports keep their distance or the speaker drops out.
+            let speaker_gap = bt.as_deref().is_some_and(|s| s.speaker.load(Ordering::Acquire))
+                && reader_wrote.elapsed() < super::super::bt_speaker::OTHER_REPORT_GAP;
+            let need_report = !speaker_gap && retry.due(
                 Instant::now(),
                 need_rumble
                     || wanted_triggers != sent_triggers
@@ -2766,6 +2831,7 @@ mod host {
                     write(handle, wrote, &report)
                 };
                 drop(turn);
+                reader_wrote = Instant::now();
                 if bluetooth {
                     input.wrote(writing.elapsed());
                 }

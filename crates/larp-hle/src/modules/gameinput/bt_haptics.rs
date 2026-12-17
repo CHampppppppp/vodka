@@ -175,6 +175,16 @@ impl Wave {
     }
 }
 
+impl Wave {
+    /// The report's frames while the speaker keeps the stream going and the
+    /// haptics have nothing: the title's rumble alone, on the actuators, as
+    /// the pad in haptics mode ignores its motors.
+    pub(super) fn motors_only(&mut self, motors: (u16, u16)) -> [[i8; 2]; REPORT_FRAMES] {
+        self.tail = 0;
+        self.mixer.mix(&[[0.0; 2]; REPORT_FRAMES], motors)
+    }
+}
+
 /// Whether any of `frames` is louder than silence.
 pub(super) fn audible(frames: &[[f32; 2]]) -> bool {
     frames
