@@ -249,11 +249,9 @@ static USB_PLAYING: AtomicBool = AtomicBool::new(false);
 /// Bluetooth pads taking the ring ([`bt_attach`]): the player, looking for
 /// a USB endpoint, then does not empty it.
 static BT_SINKS: AtomicUsize = AtomicUsize::new(0);
-/// The Bluetooth pad that streams the ring ([`bt_plays`]), by its
-/// [`bt_id`]; 0 while none does. One pad takes it all: two taking turns
-/// would each get half the frames.
-static BT_OWNER: AtomicU64 = AtomicU64::new(0);
-static BT_NEXT_ID: AtomicU64 = AtomicU64::new(1);
+/// Reader IDs start at zero. A host-only target selects no native stream.
+const NO_BT: u64 = u64::MAX;
+static BT_OWNER: AtomicU64 = AtomicU64::new(NO_BT);
 /// Linear gain, as f32 bits.
 static GAIN: AtomicU32 = AtomicU32::new(0);
 /// Synthesized rumble mix level (`0.0..=1.5`), as f32 bits.
@@ -1245,37 +1243,53 @@ pub(super) fn bt_attach() {
 /// if it had it.
 pub(super) fn bt_detach(id: u64) {
     let _ = BT_SINKS.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1));
-    let _ = BT_OWNER.compare_exchange(id, 0, Ordering::AcqRel, Ordering::Acquire);
-}
-
-/// A new id for a Bluetooth pad's connection (never 0).
-pub(super) fn bt_id() -> u64 {
-    BT_NEXT_ID.fetch_add(1, Ordering::Relaxed)
-}
-
-/// Whether the Bluetooth pad `id` streams the ring now: [`bt_enabled`], no
-/// USB pad is playing it, and no other Bluetooth pad has the stream (the
-/// first to ask takes it). A pad that does not stream keeps its own rumble.
-pub(super) fn bt_plays(id: u64) -> bool {
-    bt_enabled() && !USB_PLAYING.load(Ordering::Acquire) && take_turn(&BT_OWNER, id)
-}
-
-/// Whether `id` holds `owner`, taking it when no one does.
-fn take_turn(owner: &AtomicU64, id: u64) -> bool {
-    match owner.compare_exchange(0, id, Ordering::AcqRel, Ordering::Acquire) {
-        Ok(_) => true,
-        Err(held) => held == id,
+    // No new owner may consume the preceding pad's queued frames.
+    let mut ring = lock();
+    if BT_OWNER
+        .compare_exchange(id, NO_BT, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok()
+        && !USB_PLAYING.load(Ordering::Acquire)
+        && let Some(ring) = ring.as_mut()
+    {
+        ring.clear();
     }
+}
+
+/// Follow the same native connection as the motor dispatcher. Serialise
+/// owner changes with ring reads so a new pad cannot replay the old mix.
+pub(super) fn bt_select(id: Option<u64>) {
+    let mut ring = lock();
+    let next = id.unwrap_or(NO_BT);
+    if BT_OWNER.swap(next, Ordering::AcqRel) != next
+        && !USB_PLAYING.load(Ordering::Acquire)
+        && let Some(ring) = ring.as_mut()
+    {
+        ring.clear();
+    }
+}
+
+fn selected(owner: u64, id: u64, usb: bool) -> bool {
+    !usb && owner != NO_BT && owner == id
+}
+
+/// Link readiness alone never authorizes an unrelated connection.
+pub(super) fn bt_plays(id: u64) -> bool {
+    bt_enabled()
+        && selected(
+            BT_OWNER.load(Ordering::Acquire),
+            id,
+            USB_PLAYING.load(Ordering::Acquire),
+        )
 }
 
 /// Takes up to `out.len()` frames of the submix for a Bluetooth pad (after
 /// dropping all but the newest [`BACKLOG`]); none while the USB player
 /// plays them.
-pub(super) fn bt_take(out: &mut [[f32; 2]]) -> usize {
-    if USB_PLAYING.load(Ordering::Acquire) {
+pub(super) fn bt_take(id: u64, out: &mut [[f32; 2]]) -> usize {
+    let mut guard = lock();
+    if !bt_plays(id) {
         return 0;
     }
-    let mut guard = lock();
     let Some(ring) = guard.as_mut() else {
         return 0;
     };
@@ -3206,16 +3220,13 @@ mod tests {
     }
 
     #[test]
-    fn one_bluetooth_pad_takes_the_stream_until_it_lets_go() {
-        let owner = AtomicU64::new(0);
-        assert!(take_turn(&owner, 7), "the first pad takes it");
-        assert!(take_turn(&owner, 7), "and keeps it");
-        assert!(!take_turn(&owner, 9), "a second pad does not share it");
-        let _ = owner.compare_exchange(7, 0, Ordering::AcqRel, Ordering::Acquire);
-        assert!(
-            take_turn(&owner, 9),
-            "the second takes it once the first lets go"
-        );
+    fn only_the_selected_pad_may_read_even_if_it_becomes_ready_last() {
+        assert!(!selected(0, 7, false));
+        assert!(selected(0, 0, false));
+        assert!(!selected(0, 0, true));
+        assert!(!selected(NO_BT, 0, false));
+        assert!(!selected(7, 0, false));
+        assert!(selected(7, 7, false));
     }
 
     #[test]
