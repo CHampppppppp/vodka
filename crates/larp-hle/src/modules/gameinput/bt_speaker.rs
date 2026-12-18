@@ -158,6 +158,18 @@ impl Speaker {
         }
     }
 
+    /// Whether the speaker can still play on this connection: no Opus
+    /// encoder failure, no refused `0x39` or routing report.
+    pub(super) fn usable(&self) -> bool {
+        !self.failed
+    }
+
+    /// The pad refused this connection's speaker reports: the writer goes
+    /// back to `0x32` and route 6 back to the TV.
+    pub(super) fn give_up(&mut self) {
+        self.failed = true;
+    }
+
     /// Forgets the last sound (the stream stopped or changed hands).
     pub(super) fn reset(&mut self) {
         self.last_sound = None;

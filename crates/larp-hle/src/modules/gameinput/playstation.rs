@@ -1844,6 +1844,7 @@ mod host {
         let speaker_fits = output_len >= bt_speaker::REPORT_LEN;
         let mut speaker_owned = false;
         let mut speaker_announced = false;
+        let mut route_refused = 0u8;
         let mut generation = super::super::Feedback::current();
         let mut out = vec![0u8; output_len.max(bt::REPORT_LEN)];
         // VODKA: `LARP_DS_BT_SHORT=1` writes each 0x32 at its own 142 bytes
@@ -1895,6 +1896,7 @@ mod host {
             }
             // VODKA: route 6 goes to `Pad` while this pad can play it.
             let can_speak = speaker_fits
+                && speaker.usable()
                 && haptics::bt_speaker_allowed()
                 && shared.streams()
                 && haptics::bt_plays(shared.id);
@@ -1906,12 +1908,18 @@ mod host {
                     shared.speaker.store(false, Ordering::Release);
                 }
             }
-            if !shared.streams() || !haptics::bt_plays(shared.id) || !feedback.enabled() {
+            // VODKA: with the haptics strength at 0 the speaker still plays,
+            // as over USB, in 0x39 with only the motors' rumble.
+            let haptics_on = feedback.enabled();
+            let live = |feedback: super::super::Feedback| {
+                feedback == super::super::Feedback::current() && (feedback.enabled() || speaker_owned)
+            };
+            if !shared.streams() || !haptics::bt_plays(shared.id) || !(haptics_on || speaker_owned) {
                 shared.hand_back();
                 wave.reset();
                 continue;
             }
-            let got = haptics::bt_take(shared.id, &mut source);
+            let got = if haptics_on { haptics::bt_take(shared.id, &mut source) } else { 0 };
             source[got..].fill([0.0; 2]);
             let motors = Motors(shared.rumble.load(Ordering::Acquire)).speeds();
             let opus = if speaker_owned {
@@ -1938,7 +1946,7 @@ mod host {
                 || RELEASING.load(Ordering::Acquire)
                 || !shared.streams()
                 || !haptics::bt_plays(shared.id)
-                || !feedback.allows()
+                || !live(feedback)
             {
                 shared.hand_back();
                 wave.reset();
@@ -1949,16 +1957,28 @@ mod host {
                 shared.gave_up.store(true, Ordering::Release);
                 break;
             }
-            if !feedback.allows() || !shared.streams() || !haptics::bt_plays(shared.id) {
+            if !live(feedback) || !shared.streams() || !haptics::bt_plays(shared.id) {
                 shared.hand_back();
                 wave.reset();
                 continue;
             }
             if opus.is_some() && !speaker.routed {
-                // VODKA: the pad plays nothing until its audio goes to the speaker.
+                // VODKA: the pad plays nothing until its audio goes to the
+                // speaker. A refused routing report is tried on the next
+                // three reports, then the speaker stays off.
                 speaker.routed = write(handle, event, &bt_speaker::route_report(shared.next_seq(), out.len()));
-                tracing::info!(routed = speaker.routed, "DualSense speaker over Bluetooth: audio routed to the speaker");
+                if speaker.routed {
+                    tracing::info!("DualSense speaker over Bluetooth: audio routed to the speaker");
+                } else {
+                    route_refused += 1;
+                    tracing::debug!(route_refused, "DualSense speaker over Bluetooth: the routing report was refused");
+                    if route_refused >= 3 {
+                        tracing::warn!("DualSense speaker over Bluetooth: the pad refused the routing report; the speaker stays off on this connection");
+                        speaker.give_up();
+                    }
+                }
             }
+            let opus = opus.filter(|_| speaker.routed);
             let started = Instant::now();
             let result = if let Some(opus) = opus.as_ref() {
                 let report = bt_speaker::report(shared.next_seq(), counter, &frames, Some(opus));
@@ -1968,8 +1988,19 @@ mod host {
                     speaker_announced = true;
                     tracing::info!("DualSense speaker: streaming over Bluetooth (report 0x39, with the haptics)");
                 }
-                write_or_error(handle, event, &out[..bt_speaker::REPORT_LEN])
-                    .map(|()| Some(bt_speaker::REPORT_LEN))
+                // A refused 0x39 leaves the haptics on 0x32 and route 6 on
+                // the TV instead of ending the stream.
+                match write_or_error(handle, event, &out[..bt_speaker::REPORT_LEN]) {
+                    Ok(()) => Ok(Some(bt_speaker::REPORT_LEN)),
+                    Err(error) => {
+                        tracing::warn!(
+                            error,
+                            "DualSense speaker over Bluetooth: report 0x39 failed; the haptics go on in 0x32, the speaker stays off on this connection"
+                        );
+                        speaker.give_up();
+                        Ok(None)
+                    }
+                }
             } else {
             let report = bt::report(shared.next_seq(), counter, &frames);
             counter = counter.wrapping_add(bt::BLOCKS as u8);
