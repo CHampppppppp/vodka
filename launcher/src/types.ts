@@ -75,6 +75,7 @@ export interface LaunchOptions {
   dsFullPower: boolean
   dsSpeaker: boolean
   dsSpeakerGain: number | null
+  dsHeadphoneGain: number | null
   dsPoliceRadio: boolean
   dstorageCacheGb: number | null
   useMfgUnlocker: boolean

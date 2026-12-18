@@ -6,6 +6,11 @@ use std::f32::consts::TAU;
 
 const RATE: f32 = 3000.0;
 const MOTOR_GAIN: f32 = 0.65;
+/// The heavy motor's tone; the light one's is twice it. The pad's own rumble
+/// emulation (flag0 `0x03`) plays 60 and 120 Hz at every motor speed, plain
+/// sines (a recording of the pad set against one of pure 60 and 120 Hz
+/// sines through the haptics shows the same overtones, the shell's).
+const HEAVY_HZ: f32 = 60.0;
 // One 256-frame mixer tick at 48 kHz, including on a stop.
 const RAMP: usize = 16;
 
@@ -36,7 +41,7 @@ impl Mixer {
                 let wave = if sample.is_finite() { sample } else { 0.0 };
                 ((wave + tone) * 128.0).round() as i8
             });
-            self.phase = (self.phase + TAU * 90.0 / RATE) % TAU;
+            self.phase = (self.phase + TAU * HEAVY_HZ / RATE) % TAU;
             pair
         });
         self.levels = target;
@@ -95,7 +100,7 @@ mod tests {
         for tick in 0..151 {
             let block: [_; 64] = std::array::from_fn(|i| {
                 let t = (64 * tick + i) as f64 / f64::from(RATE);
-                [(0.6 * (TAU * 120.0 * t).sin()) as f32, 0.0]
+                [(0.6 * (TAU * 200.0 * t).sin()) as f32, 0.0]
             });
             let pcm = mixer.mix(&block, (0x8000, 0x4000));
             if tick > 0 {
@@ -103,14 +108,14 @@ mod tests {
             }
         }
         for (channel, hz, expected) in [
-            (0, 120.0, 0.60),
-            (0, 90.0, 0.325),
-            (1, 180.0, 0.1625),
+            (0, 200.0, 0.60),
+            (0, 60.0, 0.325),
+            (1, 120.0, 0.1625),
             (0, 150.0, 0.0),
             (0, 330.0, 0.0),
-            (0, 180.0, 0.0),
-            (1, 90.0, 0.0),
-            (1, 120.0, 0.0),
+            (0, 120.0, 0.0),
+            (1, 60.0, 0.0),
+            (1, 200.0, 0.0),
         ] {
             let (mut x, mut y) = (0.0, 0.0);
             for (i, pair) in samples.iter().enumerate() {

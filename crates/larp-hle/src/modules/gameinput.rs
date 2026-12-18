@@ -33,6 +33,7 @@ use crate::{HleExport, HleModule};
 
 mod bt_haptics;
 mod bt_mix;
+mod bt_speaker;
 mod feedback;
 mod haptics;
 pub(crate) mod menumouse;

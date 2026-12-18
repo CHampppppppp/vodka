@@ -196,6 +196,7 @@ const RUNTIME_ONLY: &[&str] = &[
     // power (larpcity/larp #3116): audio and HID output only.
     "LARP_DS_SPEAKER",
     "LARP_DS_SPEAKER_GAIN_DB",
+    "LARP_DS_HEADPHONE_GAIN_DB",
     "LARP_DS_POLICE_RADIO",
     "LARP_DS_FULL_POWER",
     "LARP_HAPTICS_PS5_LAYERS",

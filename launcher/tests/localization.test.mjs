@@ -235,13 +235,13 @@ test('PlayStation input uses one localized select and preserves effects while SD
   assert.equal(input, 'dsInput')
   assert.deepEqual(effects, [
     'dsTriggers', 'dsTriggerStrength', 'dsLightbar', 'dsFullPower', 'dsHaptics', 'dsHapticsGain', 'dsRumbleMix',
-    'dsBtHaptics', 'dsPs5Layers', 'dsSpeaker', 'dsSpeakerGain', 'dsPoliceRadio',
+    'dsBtHaptics', 'dsPs5Layers', 'dsSpeaker', 'dsSpeakerGain', 'dsHeadphoneGain', 'dsPoliceRadio',
   ])
   // SDL keeps the pad from the reader that applies these.
   const readerOnly = ['dsTriggers', 'dsTriggerStrength', 'dsLightbar', 'dsFullPower', 'dsBtHaptics', 'dsSpeaker',
-    'dsSpeakerGain', 'dsPoliceRadio']
+    'dsSpeakerGain', 'dsHeadphoneGain', 'dsPoliceRadio']
   const needHaptics = ['dsHapticsGain', 'dsRumbleMix', 'dsBtHaptics', 'dsPs5Layers', 'dsSpeaker', 'dsSpeakerGain',
-    'dsPoliceRadio']
+    'dsHeadphoneGain', 'dsPoliceRadio']
   const field = key => launchFields.find(f => f.key === key)
   assert.equal(field(input).control, 'select')
   assert.deepEqual(field(input).choices.map(([id]) => id), ['auto', 'native', 'sdl'])

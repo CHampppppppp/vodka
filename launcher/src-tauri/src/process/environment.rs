@@ -103,6 +103,7 @@ pub(super) const MANAGED_LARP_ENV_KEYS: &[&str] = &[
     "LARP_DS_FULL_POWER",
     "LARP_DS_SPEAKER",
     "LARP_DS_SPEAKER_GAIN_DB",
+    "LARP_DS_HEADPHONE_GAIN_DB",
     "LARP_DS_POLICE_RADIO",
     "LARP_MIP_BIAS",
     "LARP_KEPT_MIPS_MB",
@@ -501,6 +502,9 @@ pub(super) fn build(
     }
     if let Some(db) = launch.ds_speaker_gain {
         child.env("LARP_DS_SPEAKER_GAIN_DB", db.to_string());
+    }
+    if let Some(db) = launch.ds_headphone_gain {
+        child.env("LARP_DS_HEADPHONE_GAIN_DB", db.to_string());
     }
     if !launch.ds_police_radio {
         child.env("LARP_DS_POLICE_RADIO", "0");
