@@ -803,6 +803,7 @@ unsafe extern "system" fn output_step(group: usize) -> usize {
                         Some(feedback),
                         &DESCRIBED,
                         "haptics: first PadHaptics frame",
+                        None,
                     );
                 }
             } else if group != 0 && PAD_GROUP.load(Ordering::Relaxed) == group {
@@ -812,6 +813,7 @@ unsafe extern "system" fn output_step(group: usize) -> usize {
                     None,
                     &PAD_DESCRIBED,
                     "haptics: first Pad (speaker) frame",
+                    Some(&PAD_LEVEL),
                 );
             }
         }
@@ -838,6 +840,55 @@ fn fold(
     [side(front_left, side_left), side(front_right, side_right)]
 }
 
+/// VODKA: the `Pad` group's level as captured, for `LARP_HAPTICS_LOG`: what
+/// the title sends to the pad speaker, before the speaker gain, on USB and
+/// Bluetooth alike. Logged every [`PadLevel::WINDOW`] that had sound.
+static PAD_LEVEL: Mutex<PadLevel> = Mutex::new(PadLevel::new());
+
+struct PadLevel {
+    since: Option<std::time::Instant>,
+    peak: f32,
+    sum: f64,
+    frames: u64,
+}
+
+impl PadLevel {
+    const WINDOW: std::time::Duration = std::time::Duration::from_secs(5);
+
+    const fn new() -> Self {
+        Self { since: None, peak: 0.0, sum: 0.0, frames: 0 }
+    }
+
+    /// Peak, and RMS over the frames above -60 dBFS (the sound, not the
+    /// silence between).
+    fn note(&mut self, channels: usize, frames: &[f32]) {
+        let now = std::time::Instant::now();
+        let since = *self.since.get_or_insert(now);
+        for &v in frames {
+            let v = v.abs();
+            if v.is_finite() && v > 0.001 {
+                self.peak = self.peak.max(v);
+                self.sum += f64::from(v) * f64::from(v);
+                self.frames += 1;
+            }
+        }
+        if now - since < Self::WINDOW {
+            return;
+        }
+        if self.frames > 0 {
+            let db = |v: f64| 20.0 * v.max(1e-9).log10();
+            tracing::info!(
+                channels,
+                peak_dbfs = db(f64::from(self.peak)),
+                rms_dbfs = db((self.sum / self.frames as f64).sqrt()),
+                sounding_ms = self.frames * 1000 / 48_000,
+                "haptics: Pad level in the last 5 s, as captured (before the speaker gain)"
+            );
+        }
+        *self = Self { since: Some(now), ..Self::new() };
+    }
+}
+
 /// Copies the group's frame into `ring`: a one-channel group on both sides,
 /// one with a centre folded to stereo ([`fold`]).
 ///
@@ -849,6 +900,7 @@ unsafe fn take(
     feedback: Option<super::Feedback>,
     described: &AtomicBool,
     what: &str,
+    level: Option<&Mutex<PadLevel>>,
 ) {
     // SAFETY: fields of the title's group; its buffers hold FRAME floats each.
     unsafe {
@@ -891,6 +943,9 @@ unsafe fn take(
             };
             (left, right)
         };
+        if let Some(level) = level.filter(|_| LOG.load(Ordering::Relaxed)) {
+            level.lock().unwrap_or_else(|e| e.into_inner()).note(channels, left);
+        }
         // Asked again under the lock: `clear_pending` empties the ring after
         // a mute, and a frame taken before it must not land there later.
         if let Some(ring) = ring.lock().unwrap_or_else(|e| e.into_inner()).as_mut()
@@ -2825,7 +2880,7 @@ mod tests {
             let ring = Mutex::new(Some(Ring::new(RING)));
             let group = group_of(buffers);
             // SAFETY: laid out as the title's group; its buffers live here.
-            unsafe { take(group.as_ptr() as usize, &ring, None, &described, "test") };
+            unsafe { take(group.as_ptr() as usize, &ring, None, &described, "test", None) };
             let mut out = [[0.0f32; 2]; FRAME];
             let got = ring.lock().unwrap().as_mut().unwrap().pop_into(&mut out);
             (got, out[0], out[FRAME - 1])
