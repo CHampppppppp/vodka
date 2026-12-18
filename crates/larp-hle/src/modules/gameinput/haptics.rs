@@ -1053,15 +1053,9 @@ pub(super) fn bt_speaker(on: bool) {
     }
 }
 
-/// Whether the speaker plays over Bluetooth (`LARP_DS_BT_SPEAKER`, on unless `0`).
-pub(super) fn bt_speaker_allowed() -> bool {
-    static ALLOWED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
-        !std::env::var("LARP_DS_BT_SPEAKER").is_ok_and(|v| {
-            let v = v.trim();
-            v == "0" || v.eq_ignore_ascii_case("off") || v.eq_ignore_ascii_case("false")
-        })
-    });
-    *ALLOWED
+/// Whether the pad speaker is on (`LARP_DS_SPEAKER`), over USB and Bluetooth.
+pub(super) fn speaker_enabled() -> bool {
+    SPEAKER.load(Ordering::Relaxed)
 }
 
 /// Takes up to `out.len()` frames of the `Pad` group for a Bluetooth pad

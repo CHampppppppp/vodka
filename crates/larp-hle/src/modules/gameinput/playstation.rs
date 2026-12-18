@@ -1897,7 +1897,7 @@ mod host {
             // VODKA: route 6 goes to `Pad` while this pad can play it.
             let can_speak = speaker_fits
                 && speaker.usable()
-                && haptics::bt_speaker_allowed()
+                && haptics::speaker_enabled()
                 && shared.streams()
                 && haptics::bt_plays(shared.id);
             if can_speak != speaker_owned {
