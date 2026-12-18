@@ -30,6 +30,9 @@
 //!   and encoded as 48 kHz;
 //! - nothing plays until an output report `0x31` has routed the pad's audio
 //!   to its speaker ([`route_report`]), as the console does;
+//! - the audio goes to the headphone jack in packet `0x14` instead of the
+//!   speaker's `0x13`, whatever the route: the route's output path doesn't
+//!   move it;
 //! - other output reports need at least [`OTHER_REPORT_GAP`] between them
 //!   while `0x39` streams, or the speaker drops out.
 
@@ -61,33 +64,42 @@ fn crc32_a2(data: &[u8]) -> u32 {
     !crc
 }
 
-/// Output report `0x31` that routes the pad's audio to its speaker at full
-/// volume, padded to `length`: audio control (output path: speaker),
-/// speaker volume `0x64` and speaker preamp 2, as [`super::playstation`]
-/// sends a wired pad.
-pub(super) fn route_report(seq: u8, length: usize) -> Vec<u8> {
+/// Output report `0x31` that routes the pad's audio, padded to `length`, as
+/// [`super::playstation`] does a wired pad: to its headphone jack (output
+/// path 0, headphone volume `0x64`) when `jack`, else to its speaker at full
+/// volume (output path 3, speaker volume `0x64`, speaker preamp 2). Over
+/// USB Windows sets the headphone volume; over Bluetooth nothing else does.
+pub(super) fn route_report(seq: u8, length: usize, jack: bool) -> Vec<u8> {
     let mut r = vec![0u8; 78];
     r[0] = 0x31;
     r[1] = (seq & 0x0F) << 4;
     r[2] = 0x10;
     let c = 3;
-    r[c] = 0x80 | 0x20; // valid_flag0: audio control, speaker volume
-    r[c + 1] = 0x80; // valid_flag1: audio control 2
-    r[c + 5] = 0x64; // speaker volume
-    r[c + 7] = 0x30; // audio control: output path = speaker
-    r[c + 37] = 0x02; // audio control 2: speaker preamp gain
+    if jack {
+        r[c] = 0x80 | 0x10; // valid_flag0: audio control, headphone volume
+        r[c + 4] = 0x64; // headphone volume
+        r[c + 7] = 0x00; // audio control: output path = headphone jack
+    } else {
+        r[c] = 0x80 | 0x20; // valid_flag0: audio control, speaker volume
+        r[c + 1] = 0x80; // valid_flag1: audio control 2
+        r[c + 5] = 0x64; // speaker volume
+        r[c + 7] = 0x30; // audio control: output path = speaker
+        r[c + 37] = 0x02; // audio control 2: speaker preamp gain
+    }
     let crc = crc32_a2(&r[..74]);
     r[74..78].copy_from_slice(&crc.to_le_bytes());
     r.resize(length.max(78), 0);
     r
 }
 
-/// Report `0x39`: the haptic `frames` and, when given, the speaker's Opus packets.
+/// Report `0x39`: the haptic `frames` and, when given, the Opus packets for
+/// the speaker, or for the headphone jack when `jack`.
 pub(super) fn report(
     seq: u8,
     counter: u8,
     frames: &[[i8; 2]; super::bt_haptics::REPORT_FRAMES],
     opus: Option<&[u8; 2 * OPUS_BYTES]>,
+    jack: bool,
 ) -> [u8; REPORT_LEN] {
     let mut r = [0u8; REPORT_LEN];
     r[0] = 0x39;
@@ -104,7 +116,7 @@ pub(super) fn report(
         r[13 + 2 * i] = frame[1] as u8;
     }
     if let Some(opus) = opus {
-        r[140] = 0xD3;
+        r[140] = if jack { 0xD4 } else { 0xD3 };
         r[141] = OPUS_BYTES as u8;
         r[142..142 + 2 * OPUS_BYTES].copy_from_slice(opus);
     }
@@ -142,8 +154,9 @@ pub(super) struct Speaker {
     pcm: Box<[f32; 2 * FRAMES]>,
     opus: [u8; 2 * OPUS_BYTES],
     last_sound: Option<Instant>,
-    /// The pad's audio went to its speaker on this connection.
-    pub(super) routed: bool,
+    /// Where the pad's audio was last routed on this connection: `Some(true)`
+    /// the headphone jack, `Some(false)` the speaker, `None` not yet.
+    pub(super) routed: Option<bool>,
 }
 
 impl Speaker {
@@ -154,7 +167,7 @@ impl Speaker {
             pcm: Box::new([0.0; 2 * FRAMES]),
             opus: [0; 2 * OPUS_BYTES],
             last_sound: None,
-            routed: false,
+            routed: None,
         }
     }
 
@@ -213,30 +226,36 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_route_report_selects_the_speaker_with_its_crc() {
-        let r = route_report(5, 547);
+    fn the_route_report_selects_the_speaker_or_the_jack_with_its_crc() {
+        let r = route_report(5, 547, false);
         assert_eq!(r.len(), 547);
         assert_eq!(&r[..4], &[0x31, 0x50, 0x10, 0xA0]);
         assert_eq!(r[3 + 5], 0x64);
         assert_eq!(r[3 + 7], 0x30);
         assert_eq!(r[3 + 37], 0x02);
         assert_eq!(&r[74..78], &crc32_a2(&r[..74]).to_le_bytes());
+        let r = route_report(6, 547, true);
+        assert_eq!(&r[..5], &[0x31, 0x60, 0x10, 0x90, 0x00]);
+        assert_eq!((r[3 + 4], r[3 + 5], r[3 + 7], r[3 + 37]), (0x64, 0, 0, 0));
+        assert_eq!(&r[74..78], &crc32_a2(&r[..74]).to_le_bytes());
     }
 
     #[test]
     fn a_report_carries_the_haptics_and_the_speaker_when_given() {
         let frames = [[7i8, -7]; super::super::bt_haptics::REPORT_FRAMES];
-        let r = report(3, 10, &frames, None);
+        let r = report(3, 10, &frames, None, false);
         assert_eq!(&r[..12], &[0x39, 0x30, 0x91, 6, 0x7E, 48, 48, 48, 48, 10, 0xD2, 64]);
         assert_eq!((r[12], r[13] as i8), (7, -7));
         assert_eq!(r[140], 0);
         assert_eq!(&r[543..], &crc32_a2(&r[..543]).to_le_bytes());
         let opus = [9u8; 400];
-        let r = report(15, 12, &frames, Some(&opus));
+        let r = report(15, 12, &frames, Some(&opus), false);
         assert_eq!(r[1], 0xF0);
         assert_eq!(&r[140..142], &[0xD3, 200]);
         assert_eq!(&r[142..542], &opus[..]);
         assert_eq!(r[542], 0);
+        let r = report(0, 14, &frames, Some(&opus), true);
+        assert_eq!(&r[140..142], &[0xD4, 200]);
     }
 
     #[test]

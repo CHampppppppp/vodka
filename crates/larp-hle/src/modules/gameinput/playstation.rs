@@ -1590,6 +1590,9 @@ mod host {
         ///
         /// [`bt_speaker::OTHER_REPORT_GAP`]: super::super::bt_speaker::OTHER_REPORT_GAP
         speaker: std::sync::atomic::AtomicBool,
+        /// VODKA: headphones are in the pad (its input reports): the writer
+        /// routes the speaker's audio to the jack instead.
+        headphones: std::sync::atomic::AtomicBool,
     }
 
     impl BtShared {
@@ -1606,6 +1609,7 @@ mod host {
                 ready: Default::default(),
                 gave_up: Default::default(),
                 speaker: Default::default(),
+                headphones: Default::default(),
             }
         }
 
@@ -1962,13 +1966,19 @@ mod host {
                 wave.reset();
                 continue;
             }
-            if opus.is_some() && !speaker.routed {
+            let jack = shared.headphones.load(Ordering::Acquire);
+            if opus.is_some() && speaker.routed != Some(jack) {
                 // VODKA: the pad plays nothing until its audio goes to the
-                // speaker. A refused routing report is tried on the next
-                // three reports, then the speaker stays off.
-                speaker.routed = write(handle, event, &bt_speaker::route_report(shared.next_seq(), out.len()));
-                if speaker.routed {
-                    tracing::info!("DualSense speaker over Bluetooth: audio routed to the speaker");
+                // speaker, or to the jack while headphones are in it, as over
+                // USB; again on each plug and unplug. A refused routing report
+                // is tried on the next three reports, then the speaker stays off.
+                let report = bt_speaker::route_report(shared.next_seq(), out.len(), jack);
+                if write(handle, event, &report) {
+                    speaker.routed = Some(jack);
+                    tracing::info!(
+                        "DualSense speaker over Bluetooth: audio routed to the {}",
+                        if jack { "headphone jack" } else { "speaker" }
+                    );
                 } else {
                     route_refused += 1;
                     tracing::debug!(route_refused, "DualSense speaker over Bluetooth: the routing report was refused");
@@ -1978,10 +1988,11 @@ mod host {
                     }
                 }
             }
-            let opus = opus.filter(|_| speaker.routed);
+            let opus = opus.filter(|_| speaker.routed.is_some());
             let started = Instant::now();
             let result = if let Some(opus) = opus.as_ref() {
-                let report = bt_speaker::report(shared.next_seq(), counter, &frames, Some(opus));
+                let jack = speaker.routed == Some(true);
+                let report = bt_speaker::report(shared.next_seq(), counter, &frames, Some(opus), jack);
                 counter = counter.wrapping_add(bt::BLOCKS as u8);
                 out[..bt_speaker::REPORT_LEN].copy_from_slice(&report);
                 if !speaker_announced {
@@ -3029,6 +3040,10 @@ mod host {
             }
             if wired_dualsense {
                 headphones = headphones_in(kind, report, bluetooth);
+            } else if let Some(shared) = bt.as_deref() {
+                shared
+                    .headphones
+                    .store(headphones_in(kind, report, bluetooth), Ordering::Release);
             }
             // The adapter without a pad: nothing held, and no pad listed.
             let mut pulse_update: Option<Option<(u32, Instant)>> = None;
