@@ -127,6 +127,10 @@ pub struct LaunchOptions {
     /// Pad speaker gain in dB (`LARP_DS_SPEAKER_GAIN_DB`); `None` leaves 0 dB.
     #[serde(deserialize_with = "lenient_whole_number")]
     pub ds_speaker_gain: Option<i32>,
+    /// Gain in dB while headphones are in the pad (`LARP_DS_HEADPHONE_GAIN_DB`);
+    /// `None` leaves -12 dB.
+    #[serde(deserialize_with = "lenient_whole_number")]
+    pub ds_headphone_gain: Option<i32>,
     pub ds_police_radio: bool,
     pub dstorage_cache_gb: Option<u64>,
     pub use_mfg_unlocker: bool,
@@ -223,6 +227,7 @@ impl Default for LaunchOptions {
             ds_full_power: true,
             ds_speaker: true,
             ds_speaker_gain: None,
+            ds_headphone_gain: None,
             ds_police_radio: true,
             dstorage_cache_gb: None,
             use_mfg_unlocker: true,
@@ -475,6 +480,7 @@ impl Config {
             ("Haptics Intensity", options.ds_haptics_gain, 0, 24, "dB"),
             ("Rumble in Haptics", options.ds_rumble_mix, 0, 150, "%"),
             ("Speaker Volume", options.ds_speaker_gain, -24, 6, "dB"),
+            ("Headphone Volume", options.ds_headphone_gain, -24, 6, "dB"),
         ] {
             ensure!(
                 value.is_none_or(|amount| (min..=max).contains(&amount)),
@@ -846,6 +852,17 @@ mod tests {
         );
         config.launch.ds_speaker_gain = Some(-25);
         assert!(config.validate().is_err());
+        config.launch.ds_speaker_gain = None;
+        assert_eq!(config.launch.ds_headphone_gain, None);
+        for headphone in [-24, 6] {
+            config.launch.ds_headphone_gain = Some(headphone);
+            config.validate().unwrap();
+        }
+        config.launch.ds_headphone_gain = Some(7);
+        assert_eq!(
+            config.validate().unwrap_err().to_string(),
+            "Headphone Volume must be between -24 and 6 dB"
+        );
 
         // (an out-of-range number still loads, so the launcher can show and fix it)
         let loaded: Config =
@@ -861,7 +878,7 @@ mod tests {
         // `serde(default)` without an error.
         let config: Config = serde_json::from_str(
             r#"{"launch": {"dsPs5Layers": false, "dsHapticsGain": 12, "dsRumbleMix": 0,
-                "dsSpeakerGain": -6, "dsBtHaptics": false, "dsFullPower": false,
+                "dsSpeakerGain": -6, "dsHeadphoneGain": -18, "dsBtHaptics": false, "dsFullPower": false,
                 "dsSpeaker": false, "dsPoliceRadio": false}}"#,
         )
         .unwrap();
@@ -874,6 +891,7 @@ mod tests {
             ),
             (Some(12), Some(0), Some(-6))
         );
+        assert_eq!(launch.ds_headphone_gain, Some(-18));
         assert!(!launch.ds_ps5_layers);
         assert!(!launch.ds_bt_haptics);
         assert!(!launch.ds_full_power);
@@ -889,6 +907,7 @@ mod tests {
             "dsFullPower",
             "dsSpeaker",
             "dsSpeakerGain",
+            "dsHeadphoneGain",
             "dsPoliceRadio",
         ] {
             assert!(saved.get(key).is_some(), "{key} is not saved");

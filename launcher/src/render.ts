@@ -227,7 +227,7 @@ function getFieldDimState(key: string): { disabled: boolean; offHint?: string } 
   }
   // Only VODKA's own reader applies these. SDL keeps the pad to itself.
   if (state.config.launch.dsInput === 'sdl' && [
-    'dsTriggers', 'dsTriggerStrength', 'dsLightbar', 'dsFullPower', 'dsBtHaptics', 'dsSpeaker', 'dsSpeakerGain', 'dsPoliceRadio',
+    'dsTriggers', 'dsTriggerStrength', 'dsLightbar', 'dsFullPower', 'dsBtHaptics', 'dsSpeaker', 'dsSpeakerGain', 'dsHeadphoneGain', 'dsPoliceRadio',
   ].includes(key)) {
     return { disabled: true }
   }
@@ -294,10 +294,10 @@ function getFieldDimState(key: string): { disabled: boolean; offHint?: string } 
     if (gen === 'fsr' || gen === 'xess') return { disabled: true, offHint: t('Only used with DLSS Frame Generation.') }
   }
   if ([
-    'dsHapticsGain', 'dsRumbleMix', 'dsBtHaptics', 'dsPs5Layers', 'dsSpeaker', 'dsSpeakerGain', 'dsPoliceRadio',
+    'dsHapticsGain', 'dsRumbleMix', 'dsBtHaptics', 'dsPs5Layers', 'dsSpeaker', 'dsSpeakerGain', 'dsHeadphoneGain', 'dsPoliceRadio',
   ].includes(key)) {
     if (!state.config.launch.dsHaptics) return { disabled: true, offHint: t('Only when DualSense Haptics is on.') }
-    if ((key === 'dsSpeakerGain' || key === 'dsPoliceRadio') && !state.config.launch.dsSpeaker) {
+    if ((key === 'dsSpeakerGain' || key === 'dsHeadphoneGain' || key === 'dsPoliceRadio') && !state.config.launch.dsSpeaker) {
       return { disabled: true, offHint: t('Only when Controller Speaker is on.') }
     }
   }

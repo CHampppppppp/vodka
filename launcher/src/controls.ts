@@ -200,13 +200,23 @@ export const launchFields: LaunchFieldMeta[] = [
   {
     key: 'dsSpeaker',
     label: 'Controller Speaker',
-    description: 'Plays phone sounds and the police radio on the controller. USB only.',
+    description: 'Plays phone sounds and the police radio on the controller.',
     control: 'toggle',
   },
   {
     key: 'dsSpeakerGain',
     label: 'Speaker Volume',
     description: 'From -24 to +6 dB. Leave blank for the default, 0 dB.',
+    control: 'integer',
+    min: -24,
+    max: 6,
+    placeholder: 'Default',
+    unit: 'dB',
+  },
+  {
+    key: 'dsHeadphoneGain',
+    label: 'Headphone Volume',
+    description: 'For headphones in the controller. From -24 to +6 dB. Leave blank for the default, -12 dB.',
     control: 'integer',
     min: -24,
     max: 6,
@@ -564,6 +574,7 @@ export const dualsenseFields: string[] = [
   'dsPs5Layers',
   'dsSpeaker',
   'dsSpeakerGain',
+  'dsHeadphoneGain',
   'dsPoliceRadio',
 ]
 

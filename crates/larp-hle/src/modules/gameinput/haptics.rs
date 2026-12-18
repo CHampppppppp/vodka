@@ -43,7 +43,8 @@
 //! the controller's endpoint is playing; otherwise (no USB pad, haptics off,
 //! `LARP_DS_SPEAKER=0`) it returns 0 as the Xbox build does, and those sounds
 //! stay on the TV. `LARP_DS_SPEAKER_GAIN_DB` sets the speaker's gain (default
-//! 0 dB).
+//! 0 dB), and `LARP_DS_HEADPHONE_GAIN_DB` the gain while headphones are in
+//! the pad (default -12 dB), over USB and Bluetooth.
 //!
 //! The send has no pan, so the Windows output layout plays no part: the
 //! title's ordinary send pans by the voice's speaker mask (route 6 is on the
@@ -306,6 +307,11 @@ static RADIO_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 static RADIO_BASE: AtomicUsize = AtomicUsize::new(0);
 /// Speaker gain, as f32 bits (linear; 0x3f80_0000 is 1.0).
 static SPK_GAIN: AtomicU32 = AtomicU32::new(0x3f80_0000);
+/// The `Pad` group's gain while headphones are in the pad, as f32 bits
+/// (linear; set from `LARP_DS_HEADPHONE_GAIN_DB` at start).
+static HP_GAIN: AtomicU32 = AtomicU32::new(0x3e80_0000);
+/// Headphones are in the wired DualSense the USB endpoint plays to.
+static USB_HEADPHONES: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum HapticsSetting {
@@ -746,20 +752,39 @@ const SPEAKER_GAIN_DB_RANGE: std::ops::RangeInclusive<f32> = -24.0..=6.0;
 /// [`SPEAKER_GAIN_DB_RANGE`], with a warning, as the environment can go past
 /// the launcher's range.
 fn speaker_gain_from_text(text: Option<&str>) -> f32 {
+    pad_gain_from_text("LARP_DS_SPEAKER_GAIN_DB", text, 0.0)
+}
+
+/// The default headphone gain: headphones are at the ear, so well below the
+/// speaker's 0 dB (the `Pad` group peaks near -3 dBFS in a call).
+const HEADPHONE_GAIN_DB: f32 = -12.0;
+
+/// Linear gain while headphones are in the pad, from
+/// `LARP_DS_HEADPHONE_GAIN_DB`'s text: default [`HEADPHONE_GAIN_DB`], clamped
+/// to [`SPEAKER_GAIN_DB_RANGE`] like the speaker's.
+fn headphone_gain_from_text(text: Option<&str>) -> f32 {
+    pad_gain_from_text("LARP_DS_HEADPHONE_GAIN_DB", text, HEADPHONE_GAIN_DB)
+}
+
+fn pad_gain_from_text(name: &str, text: Option<&str>, default_db: f32) -> f32 {
     let db = text
         .and_then(|v| v.trim().parse::<f32>().ok())
         .filter(|db| db.is_finite());
     if let Some(db) = db.filter(|db| !SPEAKER_GAIN_DB_RANGE.contains(db)) {
-        tracing::warn!(db, "LARP_DS_SPEAKER_GAIN_DB is outside -24..+6 dB; clamped");
+        tracing::warn!(db, "{name} is outside -24..+6 dB; clamped");
     }
     let db = db
-        .unwrap_or(0.0)
+        .unwrap_or(default_db)
         .clamp(*SPEAKER_GAIN_DB_RANGE.start(), *SPEAKER_GAIN_DB_RANGE.end());
     10f32.powf(db / 20.0)
 }
 
 fn speaker_gain_from_env() -> f32 {
     speaker_gain_from_text(std::env::var("LARP_DS_SPEAKER_GAIN_DB").ok().as_deref())
+}
+
+fn headphone_gain_from_env() -> f32 {
+    headphone_gain_from_text(std::env::var("LARP_DS_HEADPHONE_GAIN_DB").ok().as_deref())
 }
 
 /// The `PadHaptics` group, once the title has made it.
@@ -1073,9 +1098,18 @@ pub(super) fn bt_take_speaker(id: u64, out: &mut [[f32; 2]]) -> usize {
     ring.pop_into(out)
 }
 
-/// The speaker's gain (`LARP_DS_SPEAKER_GAIN_DB`, the F10 menu), linear.
-pub(super) fn speaker_gain() -> f32 {
-    f32::from_bits(SPK_GAIN.load(Ordering::Relaxed))
+/// The `Pad` group's gain, linear: the headphones' (`LARP_DS_HEADPHONE_GAIN_DB`)
+/// while they are in the pad, else the speaker's (`LARP_DS_SPEAKER_GAIN_DB`,
+/// the F10 menu).
+pub(super) fn pad_gain(headphones: bool) -> f32 {
+    f32::from_bits(if headphones { &HP_GAIN } else { &SPK_GAIN }.load(Ordering::Relaxed))
+}
+
+/// Whether headphones are in the wired DualSense, from its HID reader: the USB
+/// endpoint then plays the `Pad` group at the headphone gain.
+#[cfg(any(windows, test))]
+pub(super) fn set_usb_headphones(on: bool) {
+    USB_HEADPHONES.store(on, Ordering::Relaxed);
 }
 
 /// The HID reader has a wired DualSense open, and can send its channels 1 and
@@ -1094,6 +1128,7 @@ pub(super) struct SpeakerReader;
 impl Drop for SpeakerReader {
     fn drop(&mut self) {
         SPEAKER_READERS.fetch_sub(1, Ordering::AcqRel);
+        USB_HEADPHONES.store(false, Ordering::Relaxed);
         refresh_route_six();
     }
 }
@@ -1294,7 +1329,7 @@ fn start_player() {
         speaker = SPEAKER.load(Ordering::Relaxed),
         police_radio = RADIO.load(Ordering::Relaxed),
         log = LOG.load(Ordering::Relaxed),
-        "haptics: PadHaptics goes to the DualSense's actuators, the Pad group (route 6) to its speaker (LARP_DS_HAPTICS, LARP_DS_SPEAKER, LARP_HAPTICS_GAIN_DB, LARP_DS_SPEAKER_GAIN_DB, LARP_HAPTICS_LOG)"
+        "haptics: PadHaptics goes to the DualSense's actuators, the Pad group (route 6) to its speaker (LARP_DS_HAPTICS, LARP_DS_SPEAKER, LARP_HAPTICS_GAIN_DB, LARP_DS_SPEAKER_GAIN_DB, LARP_DS_HEADPHONE_GAIN_DB, LARP_HAPTICS_LOG)"
     );
 }
 
@@ -1728,6 +1763,7 @@ pub(super) unsafe fn apply_asked(base: usize, size: usize) {
         Ordering::Relaxed,
     );
     SPK_GAIN.store(speaker_gain_from_env().to_bits(), Ordering::Relaxed);
+    HP_GAIN.store(headphone_gain_from_env().to_bits(), Ordering::Relaxed);
     TRAMPOLINE.store(trampoline as usize, Ordering::Relaxed);
     IMAGE.store(base, Ordering::Relaxed);
     let mut patch = [0x90u8; OUTPUT_PROLOGUE.len()];
@@ -2080,8 +2116,8 @@ mod player {
     use super::super::Feedback;
     use super::{
         BACKLOG, BT_SINKS, FRAME, GAIN, LIVE_DISABLED, LOG, PLAYING, RATE, ROUTED, RUMBLE_MIX,
-        Resampler, RumbleSynth, SPEAKER, SPK_GAIN, STOPPING, STREAMING, USB_PLAYING,
-        current_rumble, interleave, lock, lock_speaker,
+        Resampler, RumbleSynth, SPEAKER, STOPPING, STREAMING, USB_HEADPHONES, USB_PLAYING,
+        current_rumble, interleave, lock, lock_speaker, pad_gain,
     };
     use std::sync::atomic::Ordering;
     use std::time::{Duration, Instant};
@@ -2511,7 +2547,7 @@ mod player {
                 if got > 0 {
                     let gain = f32::from_bits(GAIN.load(Ordering::Relaxed));
                     let speaker_gain = if SPEAKER.load(Ordering::Relaxed) {
-                        f32::from_bits(SPK_GAIN.load(Ordering::Relaxed))
+                        pad_gain(USB_HEADPHONES.load(Ordering::Relaxed))
                     } else {
                         0.0
                     };
@@ -3005,6 +3041,28 @@ mod tests {
         assert!((db(Some(" -6 ")) + 6.0).abs() < 1e-3);
         assert!((db(Some("+24")) - 6.0).abs() < 1e-3, "clamped to +6 dB");
         assert!((db(Some("-60")) + 24.0).abs() < 1e-3, "clamped to -24 dB");
+    }
+
+    #[test]
+    fn headphone_gain_defaults_to_minus_12_db_and_is_clamped_like_the_speaker() {
+        let db = |text: Option<&str>| 20.0 * headphone_gain_from_text(text).log10();
+        assert!((db(None) + 12.0).abs() < 1e-3, "unset: -12 dB");
+        assert!((db(Some("garbage")) + 12.0).abs() < 1e-3, "not a number: -12 dB");
+        assert!(db(Some("0")).abs() < 1e-4);
+        assert!((db(Some("+24")) - 6.0).abs() < 1e-3, "clamped to +6 dB");
+        assert!((db(Some("-60")) + 24.0).abs() < 1e-3, "clamped to -24 dB");
+        // The static's own default matches before the environment is read.
+        assert!((20.0 * f32::from_bits(0x3e80_0000).log10() + 12.04).abs() < 0.01);
+    }
+
+    #[test]
+    fn the_pad_gain_follows_the_headphones() {
+        let _one = ROUTE_STATE.lock().unwrap_or_else(|e| e.into_inner());
+        SPK_GAIN.store(1.0f32.to_bits(), Ordering::Relaxed);
+        HP_GAIN.store(0.25f32.to_bits(), Ordering::Relaxed);
+        assert_eq!(pad_gain(false), 1.0);
+        assert_eq!(pad_gain(true), 0.25);
+        HP_GAIN.store(headphone_gain_from_text(None).to_bits(), Ordering::Relaxed);
     }
 
     #[test]

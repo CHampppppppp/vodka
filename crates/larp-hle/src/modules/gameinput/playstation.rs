@@ -1926,10 +1926,11 @@ mod host {
             let got = if haptics_on { haptics::bt_take(shared.id, &mut source) } else { 0 };
             source[got..].fill([0.0; 2]);
             let motors = Motors(shared.rumble.load(Ordering::Acquire)).speeds();
+            let jack = shared.headphones.load(Ordering::Acquire);
             let opus = if speaker_owned {
                 let got = haptics::bt_take_speaker(shared.id, &mut speaker_source);
                 speaker_source[got..].fill([0.0; 2]);
-                speaker.encode(&speaker_source, haptics::speaker_gain()).copied()
+                speaker.encode(&speaker_source, haptics::pad_gain(jack)).copied()
             } else {
                 None
             };
@@ -1966,7 +1967,6 @@ mod host {
                 wave.reset();
                 continue;
             }
-            let jack = shared.headphones.load(Ordering::Acquire);
             if opus.is_some() && speaker.routed != Some(jack) {
                 // VODKA: the pad plays nothing until its audio goes to the
                 // speaker, or to the jack while headphones are in it, as over
@@ -3040,6 +3040,7 @@ mod host {
             }
             if wired_dualsense {
                 headphones = headphones_in(kind, report, bluetooth);
+                super::super::haptics::set_usb_headphones(headphones);
             } else if let Some(shared) = bt.as_deref() {
                 shared
                     .headphones
