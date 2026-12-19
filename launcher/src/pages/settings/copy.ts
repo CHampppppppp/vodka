@@ -194,8 +194,8 @@ export const settingCopy: Record<string, SettingCopy> = {
     description: 'DualSense trigger resistance. Strong matches the PS5 version.',
   },
   dsHaptics: {
-    label: 'Haptic feedback',
-    description: 'Detailed DualSense vibration. Requires a USB connection.',
+    label: 'DualSense Haptics',
+    description: 'Detailed PS5 vibration effects. Off also turns off the controller speaker.',
   },
   dsLightbar: { label: 'Light bar', description: 'Game changes the color with what happens on screen.' },
   left_stick_sensitivity: {

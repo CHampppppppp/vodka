@@ -100,7 +100,8 @@ const stickKeys = ['left_stick_sensitivity', 'left_stick_curve', 'right_stick_se
 
 test('Controller lists each live stick setting exactly once after DualSense', () => {
   const sections = settingsSections(definitions)
-  assert.deepEqual(sections.find(s => s.id === 'controls').keys.slice(-9), [...dualsenseFields.slice(0, 3), 'dsHaptics', 'dsLightbar', ...stickKeys])
+  const padKeys = [...dualsenseFields, ...stickKeys]
+  assert.deepEqual(sections.find(s => s.id === 'controls').keys.slice(-padKeys.length), padKeys)
   for (const key of stickKeys) {
     assert.equal(sections.flatMap(s => s.keys).filter(k => k === key).length, 1, key)
     assert.equal(regular.find(m => m[1] === key)[3], 'Now', key)
